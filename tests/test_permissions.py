@@ -143,6 +143,10 @@ class PermissionTests(AccountingTestCase):
         self.ma.role = "admin"
         self.ma.permissions = {**perms.as_lists(perms.PRESETS["admin"]), "banking": []}
         self.ma.save()
+        # mb currently holds banking, which this admin lacks, so the admin cannot change mb at all
+        r = self.ca.patch(f"{MEMBERS}{self.mb.id}/", {"permissions": {"reports": ["view"]}}, format="json")
+        self.assertEqual((r.status_code, r.data["code"]), (403, "outranks_actor"))
+        self.set(self.mb, {"reports": ["view"]})  # the owner brings mb within the admin's own rights
         r = self.ca.patch(f"{MEMBERS}{self.mb.id}/", {"permissions": {"banking": ["view", "edit"]}}, format="json")
         self.assertEqual((r.status_code, r.data["code"]), (403, "permission_escalation"))
         r = self.ca.patch(f"{MEMBERS}{self.mb.id}/", {"role": "admin", "permissions": None}, format="json")

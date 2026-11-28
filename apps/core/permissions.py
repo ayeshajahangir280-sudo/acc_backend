@@ -45,5 +45,6 @@ class IsOrgMember(BasePermission):
         module, action = need
         labels = dict((m[0], m[1]) for m in perms.MODULES)
         label = " or ".join(labels.get(m, m) for m in module) if isinstance(module, tuple) else labels.get(module, module)
-        self.message = f"You do not have permission to {action} in {label}."
+        verb = " or ".join(action) if isinstance(action, tuple) else action
+        self.message = f"You do not have permission to {verb} in {label}."
         return False
