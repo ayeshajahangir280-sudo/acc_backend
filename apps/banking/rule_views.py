@@ -53,5 +53,13 @@ class BankRuleViewSet(viewsets.ModelViewSet):
         serializer.save(organization=self.request.organization)
 
     def perform_update(self, serializer):
+        from django.db import transaction
+
+        from apps.core import audit
+
         self._clean(serializer.validated_data, serializer.instance)
-        serializer.save()
+        with transaction.atomic():
+            before = audit.snapshot(self.get_serializer(serializer.instance).data)
+            obj = serializer.save()
+            audit.record(self.request.organization, self.request.user, obj,
+                         audit.diff(before, audit.snapshot(self.get_serializer(obj).data)))

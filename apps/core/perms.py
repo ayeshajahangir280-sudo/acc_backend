@@ -24,18 +24,18 @@ MODULES = [
     ("quotes", "Quotes", "Sales", [VIEW, CREATE, EDIT, POST, EXPORT]),
     ("sales_orders", "Sales orders", "Sales", [VIEW, CREATE, EDIT, POST, EXPORT]),
     ("sales_invoices", "Sales invoices", "Sales", [VIEW, CREATE, EDIT, VOID, EXPORT]),
-    ("sales_returns", "Sales returns", "Sales", [VIEW, CREATE, VOID, EXPORT]),
+    ("sales_returns", "Sales returns", "Sales", [VIEW, CREATE, EDIT, VOID, EXPORT]),
     ("receipts", "Receipts (money in)", "Sales", [VIEW, CREATE, EDIT, VOID, EXPORT]),
     ("customer_credits", "Customer credits", "Sales", [VIEW, CREATE, EDIT, VOID]),
     ("purchase_orders", "Purchase orders", "Purchases", [VIEW, CREATE, EDIT, POST, EXPORT]),
-    ("purchase_invoices", "Purchase invoices", "Purchases", [VIEW, CREATE, VOID, POST, EXPORT]),
-    ("purchase_returns", "Purchase returns", "Purchases", [VIEW, CREATE, VOID, EXPORT]),
+    ("purchase_invoices", "Purchase invoices", "Purchases", [VIEW, CREATE, EDIT, VOID, POST, EXPORT]),
+    ("purchase_returns", "Purchase returns", "Purchases", [VIEW, CREATE, EDIT, VOID, EXPORT]),
     ("payments", "Payments (money out)", "Purchases", [VIEW, CREATE, EDIT, VOID, EXPORT]),
     ("supplier_credits", "Supplier credits", "Purchases", [VIEW, CREATE, EDIT, VOID]),
     ("expenses", "Expenses", "Purchases", [VIEW, CREATE, EDIT, VOID, POST, EXPORT]),
     ("banking", "Banking", "Finance", [VIEW, CREATE, EDIT, DELETE, EXPORT]),
     ("inventory", "Inventory & van loading", "Finance", [VIEW, CREATE, EDIT, VOID, MANAGE]),
-    ("ledger", "Ledger & vouchers", "Finance", [VIEW, CREATE, VOID, MANAGE]),
+    ("ledger", "Ledger & vouchers", "Finance", [VIEW, CREATE, EDIT, VOID, MANAGE]),
     ("reports", "Reports", "Finance", [VIEW, EXPORT]),
     ("chart_of_accounts", "Chart of accounts", "Setup", [VIEW, CREATE, EDIT]),
     ("contacts", "Customers & suppliers", "Setup", [VIEW, CREATE, EDIT, EXPORT]),
@@ -152,7 +152,9 @@ def _sales_order(request, view):
     return "quotes" if _kind_from(request, view, SalesOrder) == "quote" else "sales_orders"
 
 
-DOC = {"void": VOID, "pdf": VIEW, "email": EXPORT}
+# "correct" needs only Edit: it is how a posted document is edited. It does not grant the separate Void or Post actions.
+EDITING = {"correct": EDIT, "history": VIEW}
+DOC = {"void": VOID, "pdf": VIEW, "email": EXPORT, **EDITING}
 CREDITS = {"credit_list": VIEW, "credit": VIEW, "apply_credit": CREATE, "unapply_credit": EDIT, "void_refund": VOID,
            "refunds": {"GET": VIEW, "POST": CREATE}}
 
@@ -160,15 +162,15 @@ CREDITS = {"credit_list": VIEW, "credit": VIEW, "apply_credit": CREATE, "unapply
 #                     reference_gets, {drf action: module override})
 ROUTES = {
     "SalesInvoiceViewSet": (_sales_doc, {**DOC}, False, {k: "customer_credits" for k in CREDITS}),
-    # approve / reject: gated at "create" here; the approval service then requires "post" and answers 403
+    # approve / reject: gated at "view" here; the approval service then requires "post" and answers 403
     # approval_forbidden (the long-standing error code clients rely on).
-    "PurchaseInvoiceViewSet": (_purchase_doc, {**DOC, "approve": CREATE, "reject": CREATE}, False, {k: "supplier_credits" for k in CREDITS}),
-    "SalesOrderViewSet": (_sales_order, {"accept": EDIT, "decline": EDIT, "cancel": EDIT, "convert": POST}, False, {}),
-    "PurchaseOrderViewSet": ("purchase_orders", {"accept": EDIT, "decline": EDIT, "cancel": EDIT, "convert": POST}, False, {}),
+    "PurchaseInvoiceViewSet": (_purchase_doc, {**DOC, "approve": VIEW, "reject": VIEW}, False, {k: "supplier_credits" for k in CREDITS}),
+    "SalesOrderViewSet": (_sales_order, {**EDITING, "accept": EDIT, "decline": EDIT, "cancel": EDIT, "convert": POST}, False, {}),
+    "PurchaseOrderViewSet": ("purchase_orders", {**EDITING, "accept": EDIT, "decline": EDIT, "cancel": EDIT, "convert": POST}, False, {}),
     # open_invoices is invoice-balance data: readable with either the cash module or the invoice module
-    "ReceiptViewSet": ("receipts", {"void": VOID, "allocate": EDIT, "open_invoices": VIEW}, False, {"open_invoices": ("receipts", "sales_invoices")}),
-    "PaymentViewSet": ("payments", {"void": VOID, "allocate": EDIT, "open_invoices": VIEW}, False, {"open_invoices": ("payments", "purchase_invoices")}),
-    "ExpenseViewSet": ("expenses", {"void": VOID, "approve": CREATE, "reject": CREATE, "receipts": {"GET": VIEW, "POST": EDIT},
+    "ReceiptViewSet": ("receipts", {**EDITING, "void": VOID, "allocate": EDIT, "open_invoices": VIEW}, False, {"open_invoices": ("receipts", "sales_invoices")}),
+    "PaymentViewSet": ("payments", {**EDITING, "void": VOID, "allocate": EDIT, "open_invoices": VIEW}, False, {"open_invoices": ("payments", "purchase_invoices")}),
+    "ExpenseViewSet": ("expenses", {**EDITING, "void": VOID, "approve": VIEW, "reject": VIEW, "receipts": {"GET": VIEW, "POST": EDIT},
                                     "receipt_file": {"GET": VIEW, "DELETE": EDIT}, "receipt": {"GET": VIEW, "POST": EDIT}}, False, {}),
     "RecurringViewSet": ("sales_invoices", {"pause": EDIT, "resume": EDIT, "run_now": CREATE}, False, {}),
     "RecurringExpenseViewSet": ("expenses", {"pause": EDIT, "resume": EDIT, "run_now": CREATE}, False, {}),
@@ -181,20 +183,21 @@ ROUTES = {
     "StockViewSet": ("inventory", {}, False, {}),
     "MovementViewSet": ("inventory", {}, False, {}),
     "AdjustmentViewSet": ("inventory", {}, False, {}),
-    "ProductionViewSet": ("inventory", {"void": VOID}, False, {}),
+    "ProductionViewSet": ("inventory", {**EDITING, "void": VOID}, False, {}),
     "CostingViewSet": ("inventory", {"enable": MANAGE, "valuation": VIEW}, False, {}),
     "VehicleViewSet": ("inventory", {}, False, {}),
     "VanLoadViewSet": ("inventory", {"send_out": EDIT, "close": EDIT, "cancel": VOID}, False, {}),
     "AccountViewSet": ("chart_of_accounts", {"balances": VIEW}, True, {}),
     "JournalViewSet": ("ledger", {}, False, {}),
     "PartyBalanceViewSet": ("reports", {}, False, {}),
-    "VoucherViewSet": ("ledger", {"void": VOID}, False, {}),
+    "VoucherViewSet": ("ledger", {**EDITING, "void": VOID}, False, {}),
     "PartyViewSet": ("contacts", {"statement": VIEW, "statement_pdf": VIEW, "statement_email": EXPORT}, True, {}),
     "TaxRateViewSet": ("settings", {}, True, {}),
     "BranchViewSet": ("settings", {"create": MANAGE, "update": MANAGE, "partial_update": MANAGE}, True, {}),
     "BranchAccessViewSet": ("settings", {"create": MANAGE, "destroy": MANAGE}, True, {}),
     "MembershipViewSet": ("users", {"partial_update": MANAGE, "update": MANAGE, "destroy": MANAGE}, False, {}),
     "InvitationViewSet": ("users", {"list": MANAGE, "retrieve": MANAGE, "create": MANAGE, "resend": MANAGE, "cancel": MANAGE}, False, {}),
+    "AuditLogView": ("users", {}, False, {}),
     # APIViews (no DRF action): reports
     "TrialBalanceView": ("reports", {}, False, {}), "ProfitLossView": ("reports", {}, False, {}),
     "BalanceSheetView": ("reports", {}, False, {}), "AgingView": ("reports", {}, False, {}),

@@ -1,7 +1,9 @@
+from django.db import transaction
 from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core import audit
 from apps.core.views import OrgCreateReadViewSet
 
 from . import services
@@ -36,11 +38,19 @@ class _OrderViewSet(OrgCreateReadViewSet):
         d = ser.validated_data
         if "items" not in d:
             raise serializers.ValidationError({"items": "Required."})
-        order = services.update_order(request.organization, self.side, order, items=d["items"], date=d.get("date"),
-                                      valid_until=d.get("valid_until"), narration=d.get("narration"))
-        return Response(self.get_serializer(self.get_queryset().get(pk=order.pk)).data)
+        with transaction.atomic():
+            before = audit.snapshot(self.get_serializer(order).data)
+            order = services.update_order(request.organization, self.side, order, items=d["items"], date=d.get("date"),
+                                          valid_until=d.get("valid_until"), narration=d.get("narration"))
+            data = self.get_serializer(self.get_queryset().get(pk=order.pk)).data
+            audit.record(request.organization, request.user, order, audit.diff(before, audit.snapshot(data)))
+        return Response(data)
 
     partial_update = update
+
+    @action(detail=True, methods=["get"])
+    def history(self, request, pk=None):
+        return Response(audit.serialize_many(request.organization, audit.history(request.organization, self.get_object())))
 
     def _status(self, new):
         order = services.set_status(self.side, self.get_object(), new)

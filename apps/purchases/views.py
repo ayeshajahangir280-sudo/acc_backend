@@ -1,6 +1,7 @@
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core.corrections import CorrectableMixin, block_if_converted
 from apps.core.views import OrgCreateReadViewSet
 from apps.documents.views import DocumentPdfMixin
 from apps.treasury.credit_views import CreditActionsMixin
@@ -10,7 +11,7 @@ from .models import PurchaseInvoice
 from .serializers import PurchaseInvoiceListSerializer, PurchaseInvoiceSerializer
 
 
-class PurchaseInvoiceViewSet(DocumentPdfMixin, CreditActionsMixin, OrgCreateReadViewSet):
+class PurchaseInvoiceViewSet(CorrectableMixin, DocumentPdfMixin, CreditActionsMixin, OrgCreateReadViewSet):
     """Purchase register (list/filter) + create + void. Posted documents are never edited or deleted."""
 
     branch_scoped = True
@@ -28,8 +29,34 @@ class PurchaseInvoiceViewSet(DocumentPdfMixin, CreditActionsMixin, OrgCreateRead
         qs = super().get_queryset()
         return qs.prefetch_related("items") if self.action != "list" else qs
 
+    fixed_fields = ("kind",)
+
+    def detail_serializer(self, obj):
+        return PurchaseInvoiceSerializer(obj, context=self.get_serializer_context()).data
+
+    def correction_blocker(self, doc):
+        block_if_converted(doc)
+
+    def void_original(self, doc):
+        services.void_document(doc, self.request.user)
+
+    def perform_replacement(self, data, original):
+        return self._create(data)
+
+    def update_pending(self, doc, data):
+        ser = PurchaseInvoiceSerializer(data=data, context=self.get_serializer_context())
+        ser.is_valid(raise_exception=True)
+        d = ser.validated_data
+        return services.update_pending(doc, self.request.user, party=d["party"], date=d["date"], items=d["items"],
+                                       branch=d.get("branch"), narration=d.get("narration", ""), due_date=d.get("due_date"))
+
     def create(self, request, *args, **kwargs):
-        ser = self.get_serializer(data=request.data)
+        doc, created = self._create(request.data)
+        return Response(PurchaseInvoiceSerializer(doc, context=self.get_serializer_context()).data, status=201 if created else 200)
+
+    def _create(self, data):
+        request = self.request
+        ser = PurchaseInvoiceSerializer(data=data, context=self.get_serializer_context())
         ser.is_valid(raise_exception=True)
         d = ser.validated_data
         doc, created = services.create_document(
@@ -37,7 +64,7 @@ class PurchaseInvoiceViewSet(DocumentPdfMixin, CreditActionsMixin, OrgCreateRead
             date=d["date"], items=d["items"], branch=d.get("branch"), narration=d.get("narration", ""),
             original=d.get("original"), due_date=d.get("due_date"), idempotency_key=d.get("idempotency_key"),
         )
-        return Response(PurchaseInvoiceSerializer(doc, context=self.get_serializer_context()).data, status=201 if created else 200)
+        return doc, created
 
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):

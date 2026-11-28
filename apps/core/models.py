@@ -79,3 +79,30 @@ class ApprovalDocumentBase(DocumentBase):
 
     class Meta:
         abstract = True
+
+
+class AuditEntry(OrgOwned):
+    """Append-only trail of edits: who changed which record, when, and what.
+
+    action "edit": changed in place (master data, open orders, documents still waiting for approval).
+    action "correct": a posted document was voided (reversed) and replaced by `replacement_id`.
+    """
+
+    class Action(models.TextChoices):
+        EDIT = "edit", "Edited"
+        CORRECT = "correct", "Corrected and reposted"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    action = models.CharField(max_length=10, choices=Action.choices)
+    record_type = models.CharField(max_length=60)  # model label, e.g. "sales.salesinvoice"
+    record_id = models.BigIntegerField()
+    record_label = models.CharField(max_length=200, blank=True)
+    replacement_id = models.BigIntegerField(null=True, blank=True)
+    replacement_label = models.CharField(max_length=200, blank=True)
+    reason = models.CharField(max_length=300, blank=True)
+    changes = models.JSONField(default=dict)  # {field: [old, new]}
+
+    class Meta:
+        ordering = ["-id"]
+        indexes = [models.Index(fields=["organization", "record_type", "record_id"]),
+                   models.Index(fields=["organization", "record_type", "replacement_id"])]

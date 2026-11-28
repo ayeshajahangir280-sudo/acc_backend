@@ -17,6 +17,9 @@ class PartySerializer(serializers.ModelSerializer):
             qs = qs.exclude(pk=self.instance.pk)
         if qs.exists():
             raise serializers.ValidationError("A party with this name and kind already exists.")
+        new_kind = attrs.get("kind")
+        if self.instance and new_kind and new_kind != self.instance.kind and new_kind != "both" and self.instance.lines.exists():
+            raise serializers.ValidationError({"kind": "This contact has transactions; its type can only be widened to Customer & Supplier."})
         return attrs
 
     def create(self, validated_data):

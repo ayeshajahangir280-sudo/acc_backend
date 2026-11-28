@@ -88,6 +88,9 @@ def update_account(org, account, **fields):
     new_parent = fields["parent"] if "parent" in fields else account.parent
     new_type = fields.get("type", account.type)
     if "type" in fields and new_type != account.type:
+        if account.lines.exists():  # would move already-reported amounts between report sections
+            raise DomainError("This account already has transactions, so its type cannot change (past reports would change). "
+                              "Create a new account instead.", "account_has_transactions")
         if Account.objects.filter(organization=org, parent=account).exists():
             raise DomainError("Change the type of the sub-accounts first, or move them.", "parent_type_mismatch")
     if "parent" in fields or "type" in fields:

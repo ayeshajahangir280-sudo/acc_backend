@@ -7,7 +7,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.core import perms
+from django.db import transaction
+
+from apps.core import audit, perms
 from apps.core.permissions import ADMIN_ROLES
 from apps.core.views import OrgScopedMixin
 
@@ -77,9 +79,14 @@ class OrganizationViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mi
             serializer.instance.refresh_from_db()
             old = locked.books_locked_through
             new = serializer.validated_data.get("books_locked_through", old)
+            before = audit.snapshot(self.get_serializer(serializer.instance).data)
             if new != old:
                 change_lock_manually(locked, self.request.user, old, new, self.request.data.get("lock_change_reason"))
-            serializer.save()
+            obj = serializer.save()
+            after = audit.snapshot(self.get_serializer(Organization.objects.get(pk=obj.pk)).data)
+            changes = audit.diff(before, after)
+            changes.pop("permissions", None)
+            audit.record(obj, self.request.user, obj, changes)
 
 
     @action(detail=True, methods=["get"], url_path="fiscal-years")
@@ -155,7 +162,12 @@ class MembershipViewSet(OrgScopedMixin, mixins.UpdateModelMixin, mixins.DestroyM
         if active is not None and not isinstance(active, bool):
             raise ValidationError({"is_active": "Must be true or false."})
         kw = {"permissions": request.data.get("permissions")} if "permissions" in request.data else {}
-        m = members.update_member(request.organization, request.membership, target, role=role, is_active=active, **kw)
+        with transaction.atomic():
+            fields = ("role", "is_active", "permissions")
+            before = {f: getattr(target, f) for f in fields}
+            m = members.update_member(request.organization, request.membership, target, role=role, is_active=active, **kw)
+            audit.record(request.organization, request.user, m, audit.diff(before, {f: getattr(m, f) for f in fields}),
+                         )
         return Response(self.get_serializer(m).data)
 
     def destroy(self, request, *args, **kwargs):

@@ -126,6 +126,34 @@ def _post_document(org, user, doc, objs, tracked):
 
 
 @transaction.atomic
+def update_pending(doc, user, *, party, date, items, branch=None, narration="", due_date=None):
+    """Edit a bill that is still waiting for approval. Nothing is posted: it stays pending."""
+    from apps.inventory import costing
+    from apps.ledger.services import assert_period_open
+    from apps.organizations.access import assert_can_post
+
+    doc = PurchaseInvoice.objects.select_for_update().get(pk=doc.pk)
+    if doc.status != ApprovalStatus.PENDING:
+        raise DomainError("This document is no longer waiting for approval.", "not_pending")
+    org = doc.organization
+    if party.organization_id != org.id or party.kind not in ("supplier", "both") or not party.is_active:
+        raise DomainError("Party must be an active supplier of this organization.", "invalid_party")
+    if due_date is not None and due_date < date:
+        raise DomainError("Due date cannot be before the invoice date.", "invalid_due_date")
+    rows, subtotal, tax_total = _prepare_items(items)
+    costing.validate_rows(org, rows)
+    assert_period_open(org, date)
+    assert_can_post(org, user, branch)
+    doc.party, doc.date, doc.due_date, doc.branch, doc.narration = party, date, due_date or date, branch, narration
+    doc.subtotal, doc.tax_total, doc.total = subtotal, tax_total, subtotal + tax_total
+    doc.save()
+    doc.items.all().delete()
+    for r in rows:
+        PurchaseItem.objects.create(organization=org, invoice=doc, **r)
+    return doc
+
+
+@transaction.atomic
 def approve_document(doc, user, membership):
     doc = PurchaseInvoice.objects.select_for_update().get(pk=doc.pk)
     approvals.check_can_decide(membership, doc)

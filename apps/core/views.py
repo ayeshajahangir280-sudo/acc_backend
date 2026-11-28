@@ -23,6 +23,18 @@ class OrgScopedMixin:
             qs = scope_queryset(qs, self.request)
         return qs
 
+    def perform_update(self, serializer):
+        """Every in-place edit through DRF is recorded with who / when / what changed."""
+        from django.db import transaction
+
+        from . import audit
+
+        with transaction.atomic():
+            before = audit.snapshot(type(serializer)(serializer.instance, context=serializer.context).data)
+            obj = serializer.save()
+            after = audit.snapshot(type(serializer)(type(obj).objects.get(pk=obj.pk), context=serializer.context).data)
+            audit.record(self.request.organization, self.request.user, obj, audit.diff(before, after))
+
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
         ctx["organization"] = getattr(self.request, "organization", None)
@@ -118,3 +130,28 @@ class InvitationAcceptView(APIView):
                            email_login_user=login_user)
         token, _ = Token.objects.get_or_create(user=m.user)
         return Response({"token": token.key, "organization": m.organization_id}, status=201)
+
+
+class AuditLogView(APIView):
+    """Edit trail of the organization. Needs User management access AND an unrestricted (all branches) role, because
+    entries span every branch. Per-document history is on each document: GET {document}/{id}/history/."""
+
+    permission_classes = [IsOrgMember]
+
+    def get(self, request):
+        from rest_framework.exceptions import PermissionDenied
+
+        from apps.organizations.access import request_scope
+
+        from . import audit
+        from .models import AuditEntry
+
+        if request_scope(request) is not None:
+            raise PermissionDenied("The edit log covers every branch and is limited to owners and admins.")
+        qs = AuditEntry.objects.filter(organization=request.organization).select_related("user")
+        rtype, rid = request.query_params.get("record_type"), request.query_params.get("record_id")
+        if rtype:
+            qs = qs.filter(record_type=rtype)
+        if rid and rid.isdigit():
+            qs = qs.filter(record_id=int(rid))
+        return Response(audit.serialize_many(request.organization, qs[:200]))

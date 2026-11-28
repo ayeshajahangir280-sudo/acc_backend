@@ -5,6 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from apps.core.corrections import CorrectableMixin
 from apps.core.errors import DomainError
 from apps.core.views import OrgCreateReadViewSet
 
@@ -13,7 +14,7 @@ from .models import Expense
 from .serializers import ExpenseListSerializer, ExpenseReceiptSerializer, ExpenseSerializer
 
 
-class ExpenseViewSet(OrgCreateReadViewSet):
+class ExpenseViewSet(CorrectableMixin, OrgCreateReadViewSet):
     """Expenses: create / list / retrieve / void, plus a receipt attachment. Filter with ?expense_account=&vendor=&branch=&status=."""
 
     branch_scoped = True
@@ -27,17 +28,42 @@ class ExpenseViewSet(OrgCreateReadViewSet):
     def get_serializer_class(self):
         return ExpenseListSerializer if self.action == "list" else ExpenseSerializer
 
-    def create(self, request, *args, **kwargs):
-        ser = self.get_serializer(data=request.data)
+    def detail_serializer(self, obj):
+        return ExpenseListSerializer(obj, context=self.get_serializer_context()).data
+
+    def correction_blocker(self, doc):
+        if doc.billed_invoice_id:
+            raise DomainError("This expense has been billed to a customer; void that invoice first.", "expense_billed")
+
+    def void_original(self, doc):
+        services.void_expense(doc, self.request.user)
+
+    def perform_replacement(self, data, original):
+        new, created = self._create(data)
+        if created:
+            services.copy_receipts(original, new, self.request.user)
+        return new, created
+
+    def _validated(self, data):
+        ser = ExpenseSerializer(data=data, context=self.get_serializer_context())
         ser.is_valid(raise_exception=True)
         d = ser.validated_data
-        exp, created = services.create_expense(
-            request.organization, request.user, date=d["date"], expense_account=d["expense_account"], paid_through=d["paid_through"],
-            amount=d["amount"], tax_rate=d.get("tax_rate") or 0, amount_includes_tax=d.get("amount_includes_tax", False),
-            vendor=d.get("vendor"), reference=d.get("reference", ""), narration=d.get("narration", ""), branch=d.get("branch"),
-            idempotency_key=d.get("idempotency_key"),
-            is_billable=d.get("is_billable", False), customer=d.get("customer"),
-        )
+        return d, dict(
+            date=d["date"], expense_account=d["expense_account"], paid_through=d["paid_through"], amount=d["amount"],
+            tax_rate=d.get("tax_rate") or 0, amount_includes_tax=d.get("amount_includes_tax", False), vendor=d.get("vendor"),
+            reference=d.get("reference", ""), narration=d.get("narration", ""), branch=d.get("branch"),
+            is_billable=d.get("is_billable", False), customer=d.get("customer"))
+
+    def update_pending(self, doc, data):
+        _, kwargs = self._validated(data)
+        return services.update_pending(doc, self.request.user, **kwargs)
+
+    def _create(self, data):
+        d, kwargs = self._validated(data)
+        return services.create_expense(self.request.organization, self.request.user, idempotency_key=d.get("idempotency_key"), **kwargs)
+
+    def create(self, request, *args, **kwargs):
+        exp, created = self._create(request.data)
         return Response(ExpenseListSerializer(exp).data, status=201 if created else 200)
 
     @action(detail=True, methods=["post"])

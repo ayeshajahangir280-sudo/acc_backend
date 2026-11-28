@@ -1,7 +1,9 @@
+from django.db import transaction
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core import audit
 from apps.core.views import OrgScopedMixin
 
 from . import services
@@ -35,8 +37,12 @@ class RecurringViewSet(OrgScopedMixin, mixins.CreateModelMixin, mixins.UpdateMod
             if locked in d and (d[locked] != getattr(p, locked)):
                 raise serializers.ValidationError({locked: "Cannot be changed; create a new profile."})
             d.pop(locked, None)
-        p = services.update_profile(request.organization, p, items=d.pop("items", None), **d)
-        return Response(self.get_serializer(self.get_queryset().get(pk=p.pk)).data)
+        with transaction.atomic():
+            before = audit.snapshot(self.get_serializer(self.get_queryset().get(pk=p.pk)).data)
+            p = services.update_profile(request.organization, p, items=d.pop("items", None), **d)
+            data = self.get_serializer(self.get_queryset().get(pk=p.pk)).data
+            audit.record(request.organization, request.user, p, audit.diff(before, audit.snapshot(data)))
+        return Response(data)
 
     partial_update = update
 
@@ -81,8 +87,12 @@ class RecurringExpenseViewSet(OrgScopedMixin, mixins.CreateModelMixin, mixins.Up
         if "branch" in d and d["branch"] != p.branch:
             raise serializers.ValidationError({"branch": "Cannot be changed; create a new profile."})
         d.pop("branch", None)
-        p = services.update_expense_profile(request.organization, request.user, p, **d)
-        return Response(self.get_serializer(self.get_queryset().get(pk=p.pk)).data)
+        with transaction.atomic():
+            before = audit.snapshot(self.get_serializer(self.get_queryset().get(pk=p.pk)).data)
+            p = services.update_expense_profile(request.organization, request.user, p, **d)
+            data = self.get_serializer(self.get_queryset().get(pk=p.pk)).data
+            audit.record(request.organization, request.user, p, audit.diff(before, audit.snapshot(data)))
+        return Response(data)
 
     partial_update = update
 

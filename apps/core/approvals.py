@@ -28,6 +28,11 @@ def check_can_decide(membership, doc):
 
 
 def check_self_approval(membership, user, doc):
+    from .models import AuditEntry
+
+    if membership.role != "owner" and AuditEntry.objects.filter(
+            organization_id=doc.organization_id, user=user, record_type=doc._meta.label_lower, record_id=doc.pk).exists():
+        raise DomainError("You cannot approve a document you edited.", "self_approval")
     if doc.created_by_id == user.id and membership.role != "owner":
         raise DomainError("You cannot approve a document you created.", "self_approval")
 

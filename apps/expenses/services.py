@@ -33,13 +33,7 @@ def split_amount(amount, tax_rate, includes_tax):
     return amount, tax, amount + tax
 
 
-@retry_on_key_conflict
-@transaction.atomic
-def create_expense(org, user, *, date, expense_account, paid_through, amount, tax_rate=0, amount_includes_tax=False,
-                   vendor=None, reference="", narration="", branch=None, idempotency_key=None, is_billable=False, customer=None):
-    existing = find_existing(Expense, org, idempotency_key)
-    if existing:
-        return existing, False
+def _validate(org, expense_account, paid_through, vendor, is_billable, customer):
     if expense_account.organization_id != org.id or paid_through.organization_id != org.id:
         raise DomainError("Account not found.", "invalid_account")
     if expense_account.type != AccountType.EXPENSE or not expense_account.is_active:
@@ -53,6 +47,16 @@ def create_expense(org, user, *, date, expense_account, paid_through, amount, ta
             raise DomainError("A billable expense needs an active customer of this organization.", "invalid_customer")
     elif customer is not None:
         raise DomainError("Only billable expenses can name a customer.", "invalid_customer")
+
+
+@retry_on_key_conflict
+@transaction.atomic
+def create_expense(org, user, *, date, expense_account, paid_through, amount, tax_rate=0, amount_includes_tax=False,
+                   vendor=None, reference="", narration="", branch=None, idempotency_key=None, is_billable=False, customer=None):
+    existing = find_existing(Expense, org, idempotency_key)
+    if existing:
+        return existing, False
+    _validate(org, expense_account, paid_through, vendor, is_billable, customer)
     subtotal, tax, total = split_amount(amount, tax_rate, amount_includes_tax)
     pending = approvals.needs_approval(org, "expense", total)
     if pending:  # fail early on things approval cannot fix; the period lock is checked again when it posts
@@ -67,6 +71,27 @@ def create_expense(org, user, *, date, expense_account, paid_through, amount, ta
     if not pending:
         _post(expense, user)
     return expense, True
+
+
+@transaction.atomic
+def update_pending(expense, user, *, date, expense_account, paid_through, amount, tax_rate=0, amount_includes_tax=False,
+                   vendor=None, reference="", narration="", branch=None, is_billable=False, customer=None):
+    """Edit an expense that is still waiting for approval. Nothing is posted: it stays pending."""
+    expense = Expense.objects.select_for_update().get(pk=expense.pk)
+    if expense.status != ApprovalStatus.PENDING:
+        raise DomainError("This expense is no longer waiting for approval.", "not_pending")
+    org = expense.organization
+    _validate(org, expense_account, paid_through, vendor, is_billable, customer)
+    subtotal, tax, total = split_amount(amount, tax_rate, amount_includes_tax)
+    assert_period_open(org, date)
+    assert_can_post(org, user, branch)
+    for k, v in dict(date=date, expense_account=expense_account, paid_through=paid_through, vendor=vendor, reference=reference,
+                     narration=narration, branch=branch, is_billable=is_billable, customer=customer,
+                     tax_rate=Decimal(tax_rate or 0), amount_includes_tax=amount_includes_tax, subtotal=subtotal,
+                     tax_total=tax, total=total).items():
+        setattr(expense, k, v)
+    expense.save()
+    return expense
 
 
 def _post(expense, user):
@@ -159,3 +184,18 @@ def add_attachment(expense, upload, user):
 def remove_attachment(att):
     att.file.delete(save=False)
     att.delete()
+
+
+def copy_receipts(source, target, user):
+    """A corrected expense keeps the evidence: files are copied, so the original record stays complete."""
+    from django.core.files.base import ContentFile
+
+    if source.receipt:
+        with source.receipt.open("rb") as f:
+            target.receipt.save(os.path.basename(source.receipt.name), ContentFile(f.read()), save=True)
+    for a in source.attachments.all().order_by("id"):
+        with a.file.open("rb") as f:
+            copy = ExpenseReceipt(organization=target.organization, expense=target, name=a.name, content_type=a.content_type,
+                                  size=a.size, uploaded_by=a.uploaded_by)
+            copy.file.save(os.path.basename(a.file.name), ContentFile(f.read()), save=False)
+            copy.save()

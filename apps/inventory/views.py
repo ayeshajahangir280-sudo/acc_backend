@@ -3,6 +3,7 @@ from rest_framework import mixins, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core.corrections import CorrectableMixin
 from apps.core.views import OrgCreateReadViewSet, OrgReadOnlyViewSet, OrgScopedMixin
 
 from . import services
@@ -82,7 +83,7 @@ class AdjustmentViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.Generi
         return Response(MovementSerializer(m).data, status=201)
 
 
-class ProductionViewSet(OrgCreateReadViewSet):
+class ProductionViewSet(CorrectableMixin, OrgCreateReadViewSet):
     queryset = ProductionOrder.objects.select_related("item", "location").order_by("-date", "-id")
     filterset_fields = {"date": ["gte", "lte"], "item": ["exact"], "status": ["exact"]}
     search_fields = ["number", "item__name", "item__sku", "note"]
@@ -94,15 +95,29 @@ class ProductionViewSet(OrgCreateReadViewSet):
         qs = super().get_queryset()
         return qs.prefetch_related("inputs__item") if self.action != "list" else qs
 
+    def detail_serializer(self, obj):
+        return ProductionSerializer(obj, context=self.get_serializer_context()).data
+
+    def void_original(self, doc):
+        services.void_production(doc, self.request.user)
+
+    def perform_replacement(self, data, original):
+        return self._create(data)
+
     def create(self, request, *args, **kwargs):
-        ser = self.get_serializer(data=request.data)
+        order, created = self._create(request.data)
+        return Response(ProductionSerializer(order, context=self.get_serializer_context()).data, status=201 if created else 200)
+
+    def _create(self, data):
+        request = self.request
+        ser = ProductionSerializer(data=data, context=self.get_serializer_context())
         ser.is_valid(raise_exception=True)
         d = ser.validated_data
         order, created = services.create_production(
             request.organization, request.user, date=d["date"], item=d["item"], quantity=d["quantity"],
             location=d.get("location") or services.default_location(request.organization), inputs=d["inputs"],
             note=d.get("note", ""), idempotency_key=d.get("idempotency_key"))
-        return Response(ProductionSerializer(order, context=self.get_serializer_context()).data, status=201 if created else 200)
+        return order, created
 
     @action(detail=True, methods=["post"])
     def void(self, request, pk=None):

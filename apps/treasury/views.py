@@ -2,6 +2,8 @@ from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core.corrections import CorrectableMixin
+from apps.core.errors import DomainError
 from apps.core.views import OrgCreateReadViewSet
 
 from . import services
@@ -24,7 +26,7 @@ class _OpenInvoiceSerializer(serializers.Serializer):
     branch = serializers.IntegerField(source="branch_id", allow_null=True)
 
 
-class _CashViewSet(OrgCreateReadViewSet):
+class _CashViewSet(CorrectableMixin, OrgCreateReadViewSet):
     direction = None
     branch_scoped = True
     filterset_fields = {"date": ["gte", "lte"], "party": ["exact"], "method": ["exact"], "status": ["exact"]}
@@ -41,14 +43,31 @@ class _CashViewSet(OrgCreateReadViewSet):
             if a["invoice"].organization_id != self.request.organization.id or not branch_visible(self.request, a["invoice"].branch_id):
                 raise serializers.ValidationError({"allocations": "Invoice not found."})
 
+    def correction_blocker(self, doc):
+        # Voiding releases this document's allocations, so the editor must say what the corrected one pays.
+        if doc.allocations.exists() and "allocations" not in self.request.data:
+            raise DomainError("This document is applied to invoices. Send the invoices the corrected version pays "
+                              "(or an empty list to leave it unapplied).", "allocations_required")
+
+    def void_original(self, doc):
+        services.void_cash_document(doc, self.request.user)
+
+    def perform_replacement(self, data, original):
+        return self._create(data)
+
     def create(self, request, *args, **kwargs):
-        ser = self.get_serializer(data=request.data)
+        doc, created = self._create(request.data)
+        return Response(self.get_serializer(doc).data, status=201 if created else 200)
+
+    def _create(self, payload):
+        request = self.request
+        ser = self.get_serializer(data=payload)
         ser.is_valid(raise_exception=True)
         data = dict(ser.validated_data)
         allocations = data.pop("allocations", [])
         doc, created = services.create_cash_document(
             request.organization, request.user, self.direction, allocations=allocations, **data)
-        return Response(self.get_serializer(doc).data, status=201 if created else 200)
+        return doc, created
 
     @action(detail=True, methods=["post"])
     def allocate(self, request, pk=None):

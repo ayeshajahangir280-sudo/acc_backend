@@ -1,6 +1,7 @@
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core.corrections import CorrectableMixin, block_if_converted
 from apps.core.errors import DomainError
 from apps.core.views import OrgCreateReadViewSet
 from apps.documents.views import DocumentPdfMixin
@@ -11,7 +12,7 @@ from .models import SalesInvoice
 from .serializers import SalesInvoiceListSerializer, SalesInvoiceSerializer
 
 
-class SalesInvoiceViewSet(DocumentPdfMixin, CreditActionsMixin, OrgCreateReadViewSet):
+class SalesInvoiceViewSet(CorrectableMixin, DocumentPdfMixin, CreditActionsMixin, OrgCreateReadViewSet):
     """Sales register (list/filter) + create + void. Posted documents are never edited or deleted."""
 
     branch_scoped = True
@@ -69,8 +70,30 @@ class SalesInvoiceViewSet(DocumentPdfMixin, CreditActionsMixin, OrgCreateReadVie
                 ids = ids.filter(eff_due__gte=today) if status == "pending" else ids.filter(eff_due__lt=today)
         return qs.filter(pk__in=ids.values("pk"))
 
+    fixed_fields = ("kind",)
+
+    def detail_serializer(self, obj):
+        return SalesInvoiceSerializer(obj, context=self.get_serializer_context()).data
+
+    def correction_blocker(self, doc):
+        block_if_converted(doc)
+        if doc.billed_expenses.exists():
+            raise DomainError("This invoice re-charges billable expenses. It cannot be edited; void it and raise it again.",
+                              "has_billed_expenses")
+
+    def void_original(self, doc):
+        services.void_document(doc, self.request.user)
+
+    def perform_replacement(self, data, original):
+        return self._create(data)
+
     def create(self, request, *args, **kwargs):
-        ser = self.get_serializer(data=request.data)
+        doc, created = self._create(request.data)
+        return Response(SalesInvoiceSerializer(doc, context=self.get_serializer_context()).data, status=201 if created else 200)
+
+    def _create(self, data):
+        request = self.request
+        ser = SalesInvoiceSerializer(data=data, context=self.get_serializer_context())
         ser.is_valid(raise_exception=True)
         d = ser.validated_data
         billable = self._billable(request, d.get("billable_expenses"))
@@ -80,7 +103,7 @@ class SalesInvoiceViewSet(DocumentPdfMixin, CreditActionsMixin, OrgCreateReadVie
             original=d.get("original"), due_date=d.get("due_date"), idempotency_key=d.get("idempotency_key"),
             billable_expenses=billable,
         )
-        return Response(SalesInvoiceSerializer(doc, context=self.get_serializer_context()).data, status=201 if created else 200)
+        return doc, created
 
     @staticmethod
     def _billable(request, ids):
