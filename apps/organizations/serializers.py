@@ -38,6 +38,12 @@ class OrganizationSerializer(serializers.ModelSerializer):
     def to_representation(self, obj):
         data = super().to_representation(obj)
         # Always tell clients which account new invoice lines default to (configured, or built-in Sales Revenue).
+        mine = self._mine(obj) if "request" in self.context else None
+        if mine is not None and mine.role == "sales":  # only what the portal needs: no accounting settings
+            from apps.core import perms as permissions
+
+            return {"id": obj.id, "name": obj.name, "role": mine.role, "base_currency": obj.base_currency,
+                    "books_locked_through": None, "permissions": permissions.as_lists(permissions.effective(mine))}
         from apps.ledger.income import default_income_account
 
         from apps.core import perms

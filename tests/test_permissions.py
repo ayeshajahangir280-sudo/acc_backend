@@ -218,7 +218,7 @@ class PermissionTests(AccountingTestCase):
         cat = self.client.get("/api/v1/permissions/catalog/").data
         self.assertEqual(cat["actions"], perms.ACTIONS)
         self.assertIn("sales_invoices", {m["key"] for m in cat["modules"]})
-        self.assertEqual(set(cat["presets"]), {"owner", "admin", "accountant", "viewer"})
+        self.assertEqual(set(cat["presets"]), {"owner", "admin", "accountant", "viewer", "sales"})
         org = next(o for o in self.ca.get("/api/v1/organizations/").data["results"] if o["id"] == self.bakery.id)
         self.assertEqual(org["permissions"]["sales_invoices"], ["view", "create"])
         self.assertEqual(org["permissions"]["banking"], [])

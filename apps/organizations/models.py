@@ -52,6 +52,7 @@ class Membership(TimeStamped):
         ADMIN = "admin", "Admin"
         ACCOUNTANT = "accountant", "Accountant"
         VIEWER = "viewer", "Viewer"
+        SALES = "sales", "Sales (invoice submission only)"
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="memberships")
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="memberships")

@@ -61,6 +61,7 @@ INSTALLED_APPS = [
     "apps.inventory",
     "apps.dispatch",
     "apps.taxes",
+    "apps.submissions",
 ]
 
 MIDDLEWARE = [

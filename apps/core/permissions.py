@@ -34,6 +34,9 @@ class IsOrgMember(BasePermission):
         request.membership = membership
         from . import perms
 
+        if membership.role == "sales" and type(view).__name__ not in perms.SALES_VIEWS:
+            self.message = "Your account can only submit invoices."
+            return False
         try:
             need = perms.resolve(request, view)
         except perms.Unmapped:

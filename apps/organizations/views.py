@@ -57,6 +57,9 @@ class OrganizationViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mi
         ).order_by("name")
 
     def perform_create(self, serializer):
+        roles = set(Membership.objects.filter(user=self.request.user, is_active=True).values_list("role", flat=True))
+        if roles == {Membership.Role.SALES}:
+            raise PermissionDenied("Your account can only submit invoices.")
         serializer.instance = create_organization(self.request.user, **serializer.validated_data)
 
     def retrieve(self, request, *args, **kwargs):

@@ -28,6 +28,8 @@ ACTIONS = [VIEW, CREATE, EDIT, DELETE, POST, APPROVE, VOID, EXPORT, MANAGE]
 # (key, label, group, actions that mean something for this module)
 MODULES = [
     ("dashboard", "Dashboard", "General", [VIEW]),
+    ("submit_invoices", "Submit invoices (sales portal)", "Sales", [VIEW, CREATE]),
+    ("sales_submissions", "Sales submissions (accounting review)", "Sales", [VIEW, EDIT]),
     ("quotes", "Quotes", "Sales", [VIEW, CREATE, EDIT, POST, EXPORT]),
     ("sales_orders", "Sales orders", "Sales", [VIEW, CREATE, EDIT, POST, EXPORT]),
     ("sales_invoices", "Sales invoices", "Sales", [VIEW, CREATE, EDIT, VOID, EXPORT]),
@@ -73,10 +75,20 @@ def _viewer():
     p = {m: {VIEW} for m in MODULE_KEYS}
     p["reports"] = {VIEW, EXPORT}
     p["banking"] = set()
+    p["submit_invoices"] = set()
     return p
 
 
-PRESETS = {"owner": _all(), "admin": _all(), "accountant": _accountant(), "viewer": _viewer()}
+# The "sales" role is a restricted portal. This is its ceiling, not just its default: whatever is stored for such a member,
+# nothing outside these can ever be effective. "sales_submissions.view" (team view) is off unless explicitly granted.
+SALES_CEILING = {"submit_invoices": {VIEW, CREATE}, "sales_submissions": {VIEW}}
+
+
+def _sales():
+    return {m: ({VIEW, CREATE} if m == "submit_invoices" else set()) for m in MODULE_KEYS}
+
+
+PRESETS = {"owner": _all(), "admin": _all(), "accountant": _accountant(), "viewer": _viewer(), "sales": _sales()}
 
 
 # Spellings accepted on input and in stored data. "post" -> "approve" applies only to modules where approving is the
@@ -113,6 +125,12 @@ def effective(membership):
         return {m: set() for m in MODULE_KEYS}
     if membership.role == "owner":
         return _all()
+    if membership.role == "sales":
+        try:
+            granted = _sales() if membership.permissions is None else normalize(membership.permissions)
+        except ValueError:
+            granted = {}
+        return {m: granted.get(m, set()) & SALES_CEILING.get(m, set()) for m in MODULE_KEYS}
     if membership.permissions is not None:
         try:
             return normalize(membership.permissions)
@@ -234,6 +252,11 @@ ROUTES = {
     "MembershipViewSet": ("users", {"partial_update": MANAGE, "update": MANAGE, "destroy": MANAGE, "audit": MANAGE}, False, {}),
     "InvitationViewSet": ("users", {"list": MANAGE, "retrieve": MANAGE, "create": MANAGE, "resend": MANAGE, "cancel": MANAGE}, False, {}),
     "AuditLogView": ("users", {}, False, {}),
+    "SubmissionViewSet": (("submit_invoices", "sales_submissions"),
+                          {"create": CREATE, "file": VIEW, "summary": VIEW, "my_branches": VIEW, "review": EDIT, "history": VIEW, "reviewer_options": VIEW},
+                          False, {"create": "submit_invoices", "review": "sales_submissions", "history": "sales_submissions",
+                                  "reviewer_options": "sales_submissions"}),
+    "NotificationViewSet": (("submit_invoices", "sales_submissions"), {"mark_read": VIEW}, False, {}),
     # APIViews (no DRF action): reports
     "TrialBalanceView": ("reports", {}, False, {}), "ProfitLossView": ("reports", {}, False, {}),
     "BalanceSheetView": ("reports", {}, False, {}), "AgingView": ("reports", {}, False, {}),
@@ -241,6 +264,9 @@ ROUTES = {
     "VatSummaryView": ("reports", {}, False, {}), "VatReturnView": ("reports", {}, False, {}),
 }
 SAFE = {"GET", "HEAD", "OPTIONS"}
+# The only organization-scoped views a member with the "sales" role can reach at all (this also shuts the reference-data
+# reads that every other member has).
+SALES_VIEWS = {"SubmissionViewSet", "NotificationViewSet"}
 
 
 class Unmapped(Exception):
