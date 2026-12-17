@@ -29,7 +29,7 @@ ACTIONS = [VIEW, CREATE, EDIT, DELETE, POST, APPROVE, VOID, EXPORT, MANAGE]
 MODULES = [
     ("dashboard", "Dashboard", "General", [VIEW]),
     ("submit_invoices", "Submit invoices (sales portal)", "Sales", [VIEW, CREATE]),
-    ("sales_submissions", "Sales submissions (accounting review)", "Sales", [VIEW, EDIT]),
+    ("sales_submissions", "Sales submissions (accounting review)", "Sales", [VIEW, EDIT, MANAGE]),
     ("quotes", "Quotes", "Sales", [VIEW, CREATE, EDIT, POST, EXPORT]),
     ("sales_orders", "Sales orders", "Sales", [VIEW, CREATE, EDIT, POST, EXPORT]),
     ("sales_invoices", "Sales invoices", "Sales", [VIEW, CREATE, EDIT, VOID, EXPORT]),
@@ -68,6 +68,7 @@ def _accountant():
     p["ledger"].discard(MANAGE)
     p["settings"].discard(MANAGE)
     p["users"] = {VIEW}
+    p["sales_submissions"].discard(MANAGE)  # allocating invoice numbers is for owners and admins
     return p
 
 
@@ -249,13 +250,16 @@ ROUTES = {
     "TaxRateViewSet": ("settings", {}, True, {}),
     "BranchViewSet": ("settings", {"create": MANAGE, "update": MANAGE, "partial_update": MANAGE}, True, {}),
     "BranchAccessViewSet": ("settings", {"create": MANAGE, "destroy": MANAGE}, True, {}),
-    "MembershipViewSet": ("users", {"partial_update": MANAGE, "update": MANAGE, "destroy": MANAGE, "audit": MANAGE}, False, {}),
+    "MembershipViewSet": ("users", {"partial_update": MANAGE, "update": MANAGE, "destroy": MANAGE, "audit": MANAGE, "password_reset": MANAGE}, False, {}),
     "InvitationViewSet": ("users", {"list": MANAGE, "retrieve": MANAGE, "create": MANAGE, "resend": MANAGE, "cancel": MANAGE}, False, {}),
     "AuditLogView": ("users", {}, False, {}),
     "SubmissionViewSet": (("submit_invoices", "sales_submissions"),
-                          {"create": CREATE, "file": VIEW, "summary": VIEW, "my_branches": VIEW, "review": EDIT, "history": VIEW, "reviewer_options": VIEW},
+                          {"create": CREATE, "file": VIEW, "summary": VIEW, "my_branches": VIEW, "review": EDIT, "history": VIEW,
+                           "reviewer_options": VIEW, "portal": VIEW, "cancel_number": CREATE, "customers": CREATE},
                           False, {"create": "submit_invoices", "review": "sales_submissions", "history": "sales_submissions",
-                                  "reviewer_options": "sales_submissions"}),
+                                  "reviewer_options": "sales_submissions", "cancel_number": "submit_invoices",
+                                  "customers": "submit_invoices", "portal": "submit_invoices"}),
+    "InvoiceNumberRangeViewSet": ("sales_submissions", {"create": MANAGE, "partial_update": MANAGE, "numbers": VIEW}, False, {}),
     "NotificationViewSet": (("submit_invoices", "sales_submissions"), {"mark_read": VIEW}, False, {}),
     # APIViews (no DRF action): reports
     "TrialBalanceView": ("reports", {}, False, {}), "ProfitLossView": ("reports", {}, False, {}),
@@ -266,7 +270,7 @@ ROUTES = {
 SAFE = {"GET", "HEAD", "OPTIONS"}
 # The only organization-scoped views a member with the "sales" role can reach at all (this also shuts the reference-data
 # reads that every other member has).
-SALES_VIEWS = {"SubmissionViewSet", "NotificationViewSet"}
+SALES_VIEWS = {"SubmissionViewSet", "NotificationViewSet"}  # (ranges are accounting-side: not listed)
 
 
 class Unmapped(Exception):

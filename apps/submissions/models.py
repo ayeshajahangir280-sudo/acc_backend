@@ -41,6 +41,9 @@ class InvoiceSubmission(OrgOwned):
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     feedback = models.CharField(max_length=500, blank=True)  # shown to the salesperson (the reason, when rejected)
     internal_notes = models.TextField(max_length=2000, blank=True)  # accounting only
+    # Added with number allocation. Null on submissions made before it existed (and for people with no allocated range).
+    customer = models.ForeignKey("parties.Party", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     reviewed_at = models.DateTimeField(null=True, blank=True)
@@ -74,3 +77,50 @@ class Notification(TimeStamped):
     class Meta:
         ordering = ["-id"]
         indexes = [models.Index(fields=["organization", "user", "read_at"])]
+
+
+class InvoiceNumberRange(OrgOwned):
+    """A block of invoice numbers handed to one salesperson. Numbers are used strictly in order: `next_no` only moves forward,
+    and only when a submission (or a cancellation) actually claims the number."""
+
+    salesperson = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    start_no = models.PositiveBigIntegerField()
+    end_no = models.PositiveBigIntegerField()
+    next_no = models.PositiveBigIntegerField()  # the next number to hand out; end_no + 1 once the range is used up
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["start_no"]
+        constraints = [
+            models.CheckConstraint(condition=Q(start_no__lte=models.F("end_no")), name="range_start_le_end"),
+            models.CheckConstraint(condition=Q(next_no__gte=models.F("start_no")) & Q(next_no__lte=models.F("end_no") + 1),
+                                   name="range_next_in_bounds"),
+        ]
+        indexes = [models.Index(fields=["organization", "salesperson"])]
+
+    def __str__(self):
+        return f"{self.start_no}-{self.end_no}"
+
+
+class InvoiceNumberUse(OrgOwned):
+    """One row for every number that has left the pool, forever: submitted or cancelled. The unique constraint is the
+    database-level guarantee that a number is never handed out twice, whatever the application does."""
+
+    class Kind(models.TextChoices):
+        SUBMITTED = "submitted", "Submitted"
+        CANCELLED = "cancelled", "Cancelled"
+
+    number_range = models.ForeignKey(InvoiceNumberRange, on_delete=models.PROTECT, related_name="uses")
+    number = models.PositiveBigIntegerField()
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    submission = models.ForeignKey(InvoiceSubmission, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    reason = models.CharField(max_length=300, blank=True)  # why it was cancelled
+    used_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["number"]
+        constraints = [models.UniqueConstraint(fields=["organization", "number"], name="uniq_invoice_number_use")]
+        indexes = [models.Index(fields=["number_range", "number"])]
+
+    def __str__(self):
+        return str(self.number)

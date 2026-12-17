@@ -100,7 +100,7 @@ class InvitationLookupView(APIView):
         inv = find_invitation(str(request.data.get("token") or ""))
         if inv is None:
             return Response({"detail": "This invitation link is invalid, expired or already used.", "code": "invitation_invalid"}, status=404)
-        return Response({"organization_name": inv.organization.name, "email": inv.email, "role": inv.role,
+        return Response({"organization_name": inv.organization.name, "email": inv.email, "full_name": inv.full_name, "role": inv.role,
                          "expires_at": inv.expires_at, "existing_account": _find_user_by_email(inv.email) is not None})
 
 
@@ -155,3 +155,18 @@ class AuditLogView(APIView):
         if rid and rid.isdigit():
             qs = qs.filter(record_id=int(rid))
         return Response(audit.serialize_many(request.organization, qs[:200]))
+
+
+class PasswordResetConfirmView(APIView):
+    """Public: set a new password with the link an administrator issued."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    def post(self, request):
+        from apps.organizations import members
+
+        members.confirm_password_reset(request.data.get("uid"), request.data.get("token"), request.data.get("password") or "")
+        return Response({"detail": "Password changed. You can sign in now."})

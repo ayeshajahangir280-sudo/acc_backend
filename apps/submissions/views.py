@@ -14,7 +14,10 @@ from apps.organizations.models import Branch, Membership
 from apps.sales.models import SalesInvoice
 
 from . import services
-from .models import InvoiceSubmission, Notification
+from apps.parties.models import Party
+
+from . import allocation
+from .models import InvoiceNumberRange, InvoiceNumberUse, InvoiceSubmission, Notification
 
 
 def is_reviewer(request):
@@ -24,12 +27,13 @@ def is_reviewer(request):
 class SubmissionSerializer(serializers.ModelSerializer):
     submitted_by_name = serializers.CharField(source="submitted_by.username", read_only=True, default=None)
     submitted_at = serializers.DateTimeField(source="created_at", read_only=True)
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default=None)
 
     class Meta:
         model = InvoiceSubmission
         # The stored file is deliberately not exposed: it is only reachable through the checked /file/ endpoint.
         fields = ["id", "invoice_number", "notes", "file_name", "content_type", "size", "status", "feedback", "branch",
-                  "submitted_by", "submitted_by_name", "submitted_at"]
+                  "customer", "customer_name", "amount", "submitted_by", "submitted_by_name", "submitted_at"]
         read_only_fields = fields
 
 
@@ -52,8 +56,8 @@ class SubmissionViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.ReadOn
     queryset = InvoiceSubmission.objects.select_related("submitted_by", "reviewed_by", "processed_by", "sales_invoice")
     http_method_names = ["get", "post", "head", "options"]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
-    filterset_fields = {"status": ["exact"], "submitted_by": ["exact"], "created_at": ["date__gte", "date__lte"]}
-    search_fields = ["invoice_number"]
+    filterset_fields = {"status": ["exact"], "submitted_by": ["exact"], "customer": ["exact"], "created_at": ["date__gte", "date__lte"]}
+    search_fields = ["invoice_number", "customer__name"]
     ordering_fields = ["created_at", "invoice_number", "status"]
 
     def get_serializer_class(self):
@@ -88,8 +92,40 @@ class SubmissionViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.ReadOn
 
     def create(self, request, *args, **kwargs):
         sub = services.submit(request.organization, request.user, invoice_number=request.data.get("invoice_number"),
-                              upload=request.FILES.get("file"), notes=request.data.get("notes", ""), branch=self._branch())
+                              upload=request.FILES.get("file"), notes=request.data.get("notes", ""), branch=self._branch(),
+                              customer_id=request.data.get("customer"), amount=request.data.get("amount"),
+                              resubmit=request.data.get("resubmit"))
         return Response(self.get_serializer(sub).data, status=201)
+
+    @action(detail=False, methods=["get"])
+    def portal(self, request):
+        """What the salesperson's portal shows: the number to use next, the ranges, and the counts. Reserves nothing."""
+        org, user = request.organization, request.user
+        ranges = InvoiceNumberRange.objects.filter(organization=org, salesperson=user)
+        rows = [{"id": r.id, "start": r.start_no, "end": r.end_no, **allocation.stats(r)} for r in ranges]
+        _, nxt = allocation.peek_next(org, user)
+        counts = dict(InvoiceSubmission.objects.filter(organization=org, submitted_by=user).values_list("status").annotate(n=Count("id")).order_by())
+        uses = InvoiceNumberUse.objects.filter(organization=org, used_by=user)
+        return Response({
+            "managed": bool(rows), "currency": org.base_currency, "next_number": nxt, "ranges": rows,
+            "allocated": sum(r["total"] for r in rows), "used": uses.filter(kind="submitted").count(),
+            "cancelled_numbers": uses.filter(kind="cancelled").count(), "remaining": sum(r["remaining"] for r in rows),
+            "resubmittable": allocation.resubmittable(org, user),
+            "submissions": {"total": sum(counts.values()), **{s: counts.get(s, 0) for s in InvoiceSubmission.Status.values}}})
+
+    @action(detail=False, methods=["post"], url_path="cancel-number")
+    def cancel_number(self, request):
+        use = allocation.cancel_next(request.organization, request.user, request.data.get("reason"))
+        return Response({"number": use.number, "reason": use.reason, "cancelled_at": use.created_at}, status=201)
+
+    @action(detail=False, methods=["get"])
+    def customers(self, request):
+        """Customers for the submission form: id and name only, active ones of this organization (nothing financial)."""
+        qs = Party.objects.filter(organization=request.organization, is_active=True, kind__in=["customer", "both"]).order_by("name")
+        q = request.query_params.get("search", "").strip()
+        if q:
+            qs = qs.filter(name__icontains=q)
+        return Response([{"id": c.id, "name": c.name} for c in qs[:30]])
 
     @action(detail=True, methods=["get"])
     def file(self, request, pk=None):
@@ -152,6 +188,7 @@ class SubmissionViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.ReadOn
         """Salesperson filter values, and posted invoices to link (only for people who may view sales invoices)."""
         people = self.get_queryset().exclude(submitted_by=None).values_list("submitted_by", "submitted_by__username").distinct().order_by(
             "submitted_by__username")
+        customers = self.get_queryset().exclude(customer=None).values_list("customer", "customer__name").distinct().order_by("customer__name")
         invoices = []
         if perms.has(request.membership, "sales_invoices", perms.VIEW):
             q = request.query_params.get("q", "").strip()
@@ -160,7 +197,7 @@ class SubmissionViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.ReadOn
                 qs = qs.filter(Q(number__icontains=q) | Q(party__name__icontains=q))
             invoices = [{"id": i.id, "number": i.number, "party": i.party.name, "date": i.date, "total": str(i.total)}
                         for i in qs.order_by("-date", "-id")[:20]]
-        return Response({"salespeople": [{"id": i, "name": n} for i, n in people], "invoices": invoices})
+        return Response({"salespeople": [{"id": i, "name": n} for i, n in people], "customers": [{"id": i, "name": n} for i, n in customers], "invoices": invoices})
 
 
 class NotificationViewSet(OrgScopedMixin, viewsets.GenericViewSet):
@@ -181,3 +218,62 @@ class NotificationViewSet(OrgScopedMixin, viewsets.GenericViewSet):
     def mark_read(self, request):
         self.get_queryset().filter(read_at=None).update(read_at=timezone.now())
         return Response({"unread": 0})
+
+
+class RangeSerializer(serializers.ModelSerializer):
+    salesperson_name = serializers.SerializerMethodField()
+    stats = serializers.SerializerMethodField()
+
+    class Meta:
+        model = InvoiceNumberRange
+        fields = ["id", "salesperson", "salesperson_name", "start_no", "end_no", "next_no", "stats"]
+        read_only_fields = fields
+
+    def get_salesperson_name(self, obj):
+        return obj.salesperson.get_full_name() or obj.salesperson.get_username()
+
+    def get_stats(self, obj):
+        return allocation.stats(obj)
+
+
+class InvoiceNumberRangeViewSet(OrgScopedMixin, mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.ReadOnlyModelViewSet):
+    """Admin: hand invoice number ranges to salespeople. Never deleted (the numbers in them are history)."""
+
+    queryset = InvoiceNumberRange.objects.select_related("salesperson")
+    serializer_class = RangeSerializer
+    http_method_names = ["get", "post", "patch", "head", "options"]
+    pagination_class = None
+    filterset_fields = ["salesperson"]
+
+    @staticmethod
+    def _int(data, key):
+        raw = data.get(key)
+        if raw in (None, ""):
+            return None
+        try:
+            return int(str(raw))
+        except ValueError:
+            raise DomainError("Numbers must be whole numbers.", "invalid_range")
+
+    def create(self, request, *args, **kwargs):
+        d = request.data
+        rng = allocation.create_range(request.organization, request.user, salesperson_id=self._int(d, "salesperson"),
+                                      start=self._int(d, "start_no"), end=self._int(d, "end_no"))
+        return Response(self.get_serializer(rng).data, status=201)
+
+    def partial_update(self, request, *args, **kwargs):
+        d = request.data
+        rng = allocation.update_range(request.organization, request.user, self.get_object(), start=self._int(d, "start_no"), end=self._int(d, "end_no"))
+        return Response(self.get_serializer(rng).data)
+
+    @action(detail=True, methods=["get"])
+    def numbers(self, request, pk=None):
+        """Every number that has left this range, with what happened to it. Unused numbers follow `next_no`."""
+        rng = self.get_object()
+        rows = rng.uses.select_related("submission__customer", "used_by").order_by("number")
+        return Response([{"number": u.number, "kind": u.kind, "reason": u.reason, "used_by": u.used_by.get_username() if u.used_by else None,
+                          "at": u.created_at, "submission": u.submission_id,
+                          "status": u.submission.status if u.submission_id else None,
+                          "customer": u.submission.customer.name if u.submission_id and u.submission.customer_id else None,
+                          "amount": str(u.submission.amount) if u.submission_id and u.submission.amount is not None else None}
+                         for u in rows])

@@ -12,6 +12,7 @@ from apps.core import perms
 from apps.core.models import AuditEntry
 from apps.ledger.models import JournalLine, JournalTransaction
 from apps.organizations.models import Branch, BranchAccess, Membership
+from apps.parties.models import Party
 from apps.sales.models import SalesInvoice
 from apps.submissions.models import InvoiceSubmission
 
@@ -47,7 +48,8 @@ class SubmissionTests(AccountingTestCase):
         return (u, client) if role == "sales" else (m, client)
 
     def submit(self, client, number="INV-1", data=None, **extra):
-        response = client.post(URL, {"invoice_number": number, "file": data or upload(), **extra}, format="multipart")
+        body = {"invoice_number": number, "file": data or upload(), "customer": self.customer.id, "amount": "100.00", **extra}
+        response = client.post(URL, body, format="multipart")
         return response
 
     def made(self, client=None, number="INV-1"):
@@ -90,14 +92,15 @@ class SubmissionTests(AccountingTestCase):
         for number in ("ab 12", "  AB   12  "):
             self.assertEqual(self.submit(self.c_sue, number).data["code"], "duplicate_invoice_number")
         other = self.member("olga", "sales", org=self.other)[1]
-        self.assertEqual(self.submit(other, "ab 12").status_code, 201)  # another organization is separate
+        foreign = Party.objects.create(organization=self.other, name="Foreign Cust", kind="customer")
+        self.assertEqual(self.submit(other, "ab 12", customer=foreign.id).status_code, 201)  # another organization is separate
         self.assertEqual(self.review(pk, status="rejected", feedback="blurred").status_code, 200)
         self.assertEqual(self.submit(self.c_sue, "AB 12").status_code, 201)
 
     # restriction -----------------------------------------------------------------------------
     def test_sales_is_refused_by_every_other_endpoint(self):
         allowed = perms.SALES_VIEWS | {"OrganizationViewSet", "LoginView", "LogoutView", "MeView", "InvitationLookupView",
-                                       "InvitationAcceptView", "PermissionCatalogView", "APIRootView", "RedirectView"}
+                                       "InvitationAcceptView", "PasswordResetConfirmView", "PermissionCatalogView", "APIRootView", "RedirectView"}
         checked = []
 
         def walk(patterns, prefix=""):

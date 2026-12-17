@@ -140,6 +140,8 @@ class Invitation(TimeStamped):
     email = models.EmailField()
     role = models.CharField(max_length=12, choices=Membership.Role.choices, default=Membership.Role.ACCOUNTANT)
     permissions = models.JSONField(null=True, blank=True)  # custom permissions to apply on acceptance (NULL = role preset)
+    full_name = models.CharField(max_length=150, blank=True)  # shown on the account once accepted
+    branch = models.ForeignKey("organizations.Branch", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")  # branch access given on acceptance
     token_hash = models.CharField(max_length=64, unique=True)
     invited_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     expires_at = models.DateTimeField()

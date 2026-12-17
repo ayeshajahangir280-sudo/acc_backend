@@ -11,7 +11,7 @@ from .base import AccountingTestCase
 User = get_user_model()
 MEMBERS = "/api/v1/members/"
 NOT_ORG_SCOPED = {"OrganizationViewSet", "LoginView", "LogoutView", "MeView", "InvitationLookupView", "InvitationAcceptView",
-                  "PermissionCatalogView", "APIRootView", "RedirectView"}
+                  "PasswordResetConfirmView", "PermissionCatalogView", "APIRootView", "RedirectView"}
 
 
 def _view_classes():

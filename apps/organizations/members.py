@@ -149,7 +149,25 @@ def _find_user_by_email(email):
 
 
 @transaction.atomic
-def invite(org, actor, *, email, role, permissions=None):
+def _branch_for(org, branch_id):
+    from .models import Branch
+
+    if branch_id in (None, ""):
+        return None
+    branch = Branch.objects.filter(pk=branch_id, organization=org, is_active=True).first() if str(branch_id).isdigit() else None
+    if branch is None:
+        raise DomainError("Choose one of this organization's active branches.", "invalid_branch")
+    return branch
+
+
+def _grant_branch(m, branch):
+    from .models import BranchAccess
+
+    if branch is not None:
+        BranchAccess.objects.get_or_create(membership=m, branch=branch)
+
+
+def invite(org, actor, *, email, role, permissions=None, full_name="", branch_id=None):
     """Add an existing user directly, or create an invitation. Returns (kind, obj, raw_token)."""
     _lock(org)
     email = (email or "").strip()
@@ -163,6 +181,8 @@ def invite(org, actor, *, email, role, permissions=None):
     _check_actor(actor, role=_valid_role(role))
     permissions = _clean_permissions(permissions)
     _check_grant(actor, role, permissions)
+    full_name = " ".join(str(full_name or "").split())[:150]
+    branch = _branch_for(org, branch_id)
     user = _find_user_by_email(email)
     if user is not None:
         existing = Membership.objects.filter(organization=org, user=user).first()
@@ -171,6 +191,7 @@ def invite(org, actor, *, email, role, permissions=None):
                               "already_member")
         m = Membership.objects.create(organization=org, user=user, role=role, permissions=permissions if role != OWNER else None,
                                       invited_by=actor.user)
+        _grant_branch(m, branch)
         snap = _snapshot(m)
         _record(org, actor.user, AccessChange.Event.MEMBER_ADDED, target_user=user, membership_id=m.pk,
                 details={"role": [None, role], "custom": [False, snap["custom"]], "granted": _sorted_perms(snap["perms"])})
@@ -180,7 +201,7 @@ def invite(org, actor, *, email, role, permissions=None):
         raise DomainError("An invitation is already pending for this email. Resend it instead.", "already_invited")
     raw = secrets.token_urlsafe(32)
     inv = Invitation.objects.create(organization=org, email=email, role=role, permissions=permissions if role != OWNER else None,
-                                    token_hash=hash_token(raw), invited_by=actor.user,
+                                    full_name=full_name, branch=branch, token_hash=hash_token(raw), invited_by=actor.user,
                                     expires_at=timezone.now() + timedelta(days=INVITE_DAYS))
     _record(org, actor.user, AccessChange.Event.INVITED, target_name=email,
             details={"role": [None, role], "custom": [False, role != OWNER and inv.permissions is not None]})
@@ -302,11 +323,13 @@ def accept(raw, *, username="", password="", email_login_user=None):
             validate_password(password, User(username=username, email=inv.email))
         except ValidationError as e:
             raise DomainError(" ".join(e.messages), "weak_password")
-        user = User.objects.create_user(username=username, email=inv.email, password=password)
+        first, _, last = inv.full_name.partition(" ")
+        user = User.objects.create_user(username=username, email=inv.email, password=password, first_name=first[:150], last_name=last[:150])
     m, created = Membership.objects.get_or_create(organization=inv.organization, user=user,
                                                   defaults={"role": inv.role, "permissions": inv.permissions, "invited_by": inv.invited_by})
     if not created and not m.is_active:
         raise DomainError("Your membership in this organization was deactivated. Ask an owner to reactivate it.", "membership_inactive")
+    _grant_branch(m, inv.branch)
     inv.accepted_at = timezone.now()
     inv.accepted_by = user
     inv.save(update_fields=["accepted_at", "accepted_by", "updated_at"])
@@ -341,3 +364,66 @@ def send_invite_email(org, inv, url):
         return True
     except Exception:
         return False
+
+
+def reset_link(request, user):
+    """One-time password setup link for `user`. The token is Django's: tied to the current password hash, so it stops working
+    the moment the password changes, and it expires after PASSWORD_RESET_TIMEOUT."""
+    from django.contrib.auth.tokens import default_token_generator
+    from django.utils.encoding import force_bytes
+    from django.utils.http import urlsafe_base64_encode
+
+    path = f"/reset-password#uid={urlsafe_base64_encode(force_bytes(user.pk))}&token={default_token_generator.make_token(user)}"
+    base = getattr(settings, "FRONTEND_URL", "") or ""
+    origin = request.META.get("HTTP_ORIGIN", "") if request is not None else ""
+    if not base and origin and origin in getattr(settings, "CORS_ALLOWED_ORIGINS", []):
+        base = origin
+    return (base.rstrip("/") + path) if base else "", path
+
+
+@transaction.atomic
+def issue_password_reset(org, actor, target, request):
+    """Admin action: get a link the member uses to choose a new password.
+
+    Refused for yourself, for people who outrank you, and for anyone who also belongs to another organization (one
+    organization's admin must not be able to take over an account that works elsewhere too)."""
+    _lock(org)
+    target = Membership.objects.select_related("user").get(pk=target.pk, organization=org)
+    _check_actor(actor, target=target)
+    _check_authority(actor, target)
+    if not target.user.is_active:
+        raise DomainError("This account is disabled.", "account_disabled")
+    if Membership.objects.filter(user=target.user).exclude(organization=org).exists():
+        raise DomainError("This person also works in another organization, so only they can change their password. "
+                          "Ask them to sign in and use their own account.", "shared_account")
+    from apps.core import audit
+
+    audit.record(org, actor.user, target, {"password_reset": [None, "link issued"]})
+    return reset_link(request, target.user)
+
+
+@transaction.atomic
+def confirm_password_reset(uid, token, password):
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.password_validation import validate_password
+    from django.contrib.auth.tokens import default_token_generator
+    from django.core.exceptions import ValidationError
+    from django.utils.encoding import force_str
+    from django.utils.http import urlsafe_base64_decode
+    from rest_framework.authtoken.models import Token
+
+    User = get_user_model()
+    try:
+        user = User.objects.select_for_update().get(pk=force_str(urlsafe_base64_decode(str(uid or ""))), is_active=True)
+    except (User.DoesNotExist, ValueError, TypeError, OverflowError):
+        user = None
+    if user is None or not default_token_generator.check_token(user, str(token or "")):
+        raise DomainError("This password link is invalid, expired or already used.", "reset_invalid")
+    try:
+        validate_password(password, user)
+    except ValidationError as e:
+        raise DomainError(" ".join(e.messages), "weak_password")
+    user.set_password(password)
+    user.save(update_fields=["password"])
+    Token.objects.filter(user=user).delete()  # every open session must sign in again
+    return user

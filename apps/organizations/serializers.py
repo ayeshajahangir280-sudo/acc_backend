@@ -110,17 +110,21 @@ class BranchAccessSerializer(serializers.ModelSerializer):
 class MembershipSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source="user.username", read_only=True)
     email = serializers.CharField(source="user.email", read_only=True)
+    full_name = serializers.SerializerMethodField()
     invited_by_name = serializers.CharField(source="invited_by.username", read_only=True, default=None)
     is_self = serializers.SerializerMethodField()
 
     class Meta:
         model = Membership
-        fields = ["id", "user", "username", "email", "role", "is_active", "invited_by_name", "created_at", "is_self",
+        fields = ["id", "user", "username", "full_name", "email", "role", "is_active", "invited_by_name", "created_at", "is_self",
                   "custom_permissions", "permissions"]
         read_only_fields = fields
 
     custom_permissions = serializers.SerializerMethodField()
     permissions = serializers.SerializerMethodField()
+
+    def get_full_name(self, obj):
+        return obj.user.get_full_name()
 
     def get_custom_permissions(self, obj):
         return obj.role != "owner" and obj.permissions is not None
@@ -143,5 +147,5 @@ class InvitationSerializer(serializers.ModelSerializer):
         from .models import Invitation
 
         model = Invitation
-        fields = ["id", "email", "role", "permissions", "status", "invited_by_name", "created_at", "expires_at", "accepted_at"]
+        fields = ["id", "email", "full_name", "branch", "role", "permissions", "status", "invited_by_name", "created_at", "expires_at", "accepted_at"]
         read_only_fields = fields

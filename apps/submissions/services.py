@@ -1,15 +1,19 @@
 """The only place submissions change. Nothing here imports a posting service: a submission never affects the books."""
 import os
+from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.core import audit, perms
-from apps.core.errors import DomainError
+from apps.core.errors import DomainError, Forbidden
 from apps.organizations.access import scope_for_membership
 from apps.organizations.models import Branch, Membership
+from apps.parties.models import Party
 
-from .models import InvoiceSubmission, Notification, number_key
+from . import allocation
+
+from .models import InvoiceNumberRange, InvoiceNumberUse, InvoiceSubmission, Notification, number_key
 
 MAX_BYTES = 10 * 1024 * 1024
 # The content decides the type; the file name and the browser's content type are not trusted.
@@ -69,29 +73,89 @@ def notify(submission, users, message):
                                                    message=message[:300]) for u in users])
 
 
-def submit(org, user, *, invoice_number, upload, notes="", branch=None):
-    number = " ".join(str(invoice_number or "").split())
-    if not number:
-        raise DomainError("Enter the invoice number.", "invoice_number_required")
-    if len(number) > 64:
-        raise DomainError("The invoice number is too long (64 characters at most).", "invoice_number_too_long")
+def parse_amount(raw):
+    try:
+        amount = Decimal(str(raw).strip().replace(",", ""))
+    except (InvalidOperation, ValueError):
+        raise DomainError("Enter the invoice amount as a number.", "invalid_amount")
+    if not amount.is_finite() or amount <= 0:
+        raise DomainError("The invoice amount must be greater than zero.", "invalid_amount")
+    if amount != amount.quantize(Decimal("0.01")):
+        raise DomainError("The invoice amount can have at most 2 decimal places.", "invalid_amount")
+    if amount >= Decimal("1000000000000"):
+        raise DomainError("The invoice amount is too large.", "invalid_amount")
+    return amount.quantize(Decimal("0.01"))
+
+
+def _customer(org, customer_id):
+    party = Party.objects.filter(pk=customer_id, organization=org).first() if str(customer_id or "").isdigit() else None
+    if party is None or not party.is_active or party.kind not in ("customer", "both"):
+        raise DomainError("Choose a customer from the list.", "invalid_customer")
+    return party
+
+
+def _typed_number_reserved(org, key):
+    if key.isdigit() and InvoiceNumberRange.objects.filter(organization=org, start_no__lte=int(key), end_no__gte=int(key)).exists():
+        raise DomainError("That number belongs to an allocated range. Numbers in a range are assigned automatically.", "number_reserved")
+
+
+def submit(org, user, *, invoice_number, upload, notes="", branch=None, customer_id=None, amount=None, resubmit=None):
     ext, ctype = inspect_upload(upload)
-    key = number_key(number)
-    if InvoiceSubmission.objects.filter(organization=org, number_key=key).exclude(status=S.REJECTED).exists():
-        raise _duplicate()
+    customer = _customer(org, customer_id)
+    amount = parse_amount(amount)
+    managed = allocation.has_ranges(org, user)
+    number = " ".join(str(invoice_number or "").split())
+    expected = int(number) if number.isdigit() else None
+    if managed:
+        # The number is assigned, never chosen. A typed number is only accepted if it is exactly the one assigned.
+        if number and expected is None:
+            raise DomainError("Your invoice number is assigned automatically.", "number_mismatch")
+    else:
+        if not number:
+            raise DomainError("Enter the invoice number.", "invoice_number_required")
+        if len(number) > 64:
+            raise DomainError("The invoice number is too long (64 characters at most).", "invoice_number_too_long")
+        key = number_key(number)
+        _typed_number_reserved(org, key)
+        if InvoiceSubmission.objects.filter(organization=org, number_key=key).exclude(status=S.REJECTED).exists():
+            raise _duplicate()
     original_name = os.path.basename(upload.name or f"invoice.{ext}")[-200:]
-    sub = InvoiceSubmission(organization=org, branch=branch, invoice_number=number, number_key=key, notes=str(notes or "")[:1000],
-                            file_name=original_name, content_type=ctype, size=upload.size, submitted_by=user)
+    sub = InvoiceSubmission(organization=org, branch=branch, notes=str(notes or "")[:1000], file_name=original_name, content_type=ctype,
+                            size=upload.size, submitted_by=user, customer=customer, amount=amount)
     sub.file.save(f"upload.{ext}", upload, save=False)
     try:
         with transaction.atomic():
+            if managed:
+                use = _assign_number(org, user, sub, expected, resubmit)
+                number = str(use.number)
+            sub.invoice_number, sub.number_key = number, number_key(number)
             sub.save()
-            audit.record(org, user, sub, {"status": [None, S.PENDING]})
+            if managed:
+                InvoiceNumberUse.objects.filter(pk=use.pk).update(submission=sub)
+            audit.record(org, user, sub, {"status": [None, S.PENDING], "customer": [None, customer.name], "amount": [None, str(amount)]})
             notify(sub, reviewers(org, sub.branch_id, user.id), f"New invoice {number} submitted by {user.get_username()}")
     except IntegrityError:  # two people submitting the same number at the same moment
         sub.file.delete(save=False)
         raise _duplicate()
+    except Exception:
+        sub.file.delete(save=False)
+        raise
     return sub
+
+
+def _assign_number(org, user, sub, expected, resubmit):
+    """Claim the next number (or re-take one of the caller's own rejected numbers). Runs inside submit()'s transaction."""
+    if resubmit not in (None, ""):
+        raw = str(resubmit)
+        use = (InvoiceNumberUse.objects.select_for_update().filter(organization=org, used_by=user, kind=InvoiceNumberUse.Kind.SUBMITTED,
+                                                                   number=int(raw)).first() if raw.isdigit() else None)
+        if use is None or use.submission is None or use.submission.status != S.REJECTED:
+            raise DomainError("Only a number that accounting rejected can be submitted again.", "number_not_resubmittable")
+        if expected is not None and expected != use.number:
+            raise DomainError("The number does not match the one being submitted again.", "number_mismatch")
+        return use
+    _, use = allocation.claim(org, user, InvoiceNumberUse.Kind.SUBMITTED, expected=expected)
+    return use
 
 
 def _check_invoice(sub, invoice):
@@ -143,3 +207,29 @@ def review(submission, user, *, status=None, feedback=None, internal_notes=None,
                 else f"Invoice {sub.invoice_number} was processed")
         notify(sub, [sub.submitted_by], text)
     return sub
+
+
+def reviewable(org, membership):
+    """Submissions this reviewer may act on (organization, then branch limits)."""
+    qs = InvoiceSubmission.objects.filter(organization=org)
+    scope = review_scope(membership)
+    return qs if scope is None else qs.filter(branch_id__in=scope)
+
+
+def link_created_invoice(org, user, membership, submission_id, doc):
+    """Called inside the same transaction that posted `doc`: mark the submission processed and link the invoice.
+
+    Any problem raises, which rolls the invoice back too: there is never an invoice without its link, or the reverse."""
+    if not perms.has(membership, "sales_submissions", perms.EDIT):
+        raise Forbidden("Processing a submission needs access to Sales submissions.", "forbidden")
+    if not str(submission_id).isdigit() or not reviewable(org, membership).filter(pk=submission_id).exists():
+        raise DomainError("Submission not found.", "submission_not_found")
+    sub = InvoiceSubmission.objects.select_for_update().get(pk=submission_id)
+    if sub.status in (S.PROCESSED, S.REJECTED) or sub.sales_invoice_id:
+        raise DomainError("This submission has already been processed or rejected.", "already_processed")
+    if sub.customer_id and sub.customer_id != doc.party_id:
+        raise DomainError("The invoice must be for the customer on the submission.", "customer_mismatch")
+    if sub.amount is not None and sub.amount != doc.total:
+        raise DomainError(f"The invoice total ({doc.total}) must equal the submitted amount ({sub.amount}). "
+                          "Adjust the lines or the tax so they match, or reject the submission.", "amount_mismatch")
+    return review(sub, user, status=S.PROCESSED, sales_invoice=doc, set_invoice=True)

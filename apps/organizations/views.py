@@ -154,7 +154,7 @@ class MembershipViewSet(OrgScopedMixin, mixins.UpdateModelMixin, mixins.DestroyM
     queryset = Membership.objects.select_related("user", "invited_by").order_by("id")
     serializer_class = MembershipSerializer
     write_roles = ADMIN_ROLES
-    http_method_names = ["get", "patch", "delete", "head", "options"]
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def partial_update(self, request, *args, **kwargs):
         from . import members
@@ -178,6 +178,14 @@ class MembershipViewSet(OrgScopedMixin, mixins.UpdateModelMixin, mixins.DestroyM
 
         members.remove_member(request.organization, request.membership, self.get_object())
         return Response(status=204)
+
+    @action(detail=True, methods=["post"], url_path="password-reset")
+    def password_reset(self, request, pk=None):
+        """Create a one-time link for this member to set their own password (also the first password for a new login)."""
+        from . import members
+
+        url, path = members.issue_password_reset(request.organization, request.membership, self.get_object(), request)
+        return Response({"reset_url": url, "reset_path": path})
 
     @action(detail=False, methods=["get"])
     def audit(self, request):
@@ -229,7 +237,8 @@ class InvitationViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.ReadOn
 
         kind, obj, raw = members.invite(request.organization, request.membership, email=request.data.get("email"),
                                         role=request.data.get("role") or Membership.Role.ACCOUNTANT,
-                                        permissions=request.data.get("permissions"))
+                                        permissions=request.data.get("permissions"), full_name=request.data.get("full_name"),
+                                        branch_id=request.data.get("branch"))
         if kind == "member":
             return Response({"kind": "member", "member": MembershipSerializer(obj, context={"request": request}).data}, status=201)
         return self._link_response(obj, raw, 201)

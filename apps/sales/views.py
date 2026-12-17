@@ -88,7 +88,20 @@ class SalesInvoiceViewSet(CorrectableMixin, DocumentPdfMixin, CreditActionsMixin
         return self._create(data)
 
     def create(self, request, *args, **kwargs):
-        doc, created = self._create(request.data)
+        submission = request.data.get("submission")
+        if submission not in (None, ""):
+            # Creating the invoice from a sales submission: the invoice (through the normal posting path, unchanged) and the
+            # link / "processed" status are one transaction.
+            from django.db import transaction
+
+            from apps.submissions import services as submission_services
+
+            with transaction.atomic():
+                doc, created = self._create(request.data)
+                if created:
+                    submission_services.link_created_invoice(request.organization, request.user, request.membership, submission, doc)
+        else:
+            doc, created = self._create(request.data)
         return Response(SalesInvoiceSerializer(doc, context=self.get_serializer_context()).data, status=201 if created else 200)
 
     def _create(self, data):
