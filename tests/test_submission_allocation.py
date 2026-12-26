@@ -469,7 +469,7 @@ class ConcurrencyTests(TransactionTestCase):
         org = create_organization(owner, name="Race")
         rep = User.objects.create_user("rep", password="pw-rep-12345")
         Membership.objects.create(user=rep, organization=org, role="sales")
-        allocation.create_range(org, Membership.objects.get(user=owner), salesperson_id=rep.id, start=1, end=20)
+        allocation.create_range(org, owner, salesperson_id=rep.id, start=1, end=20)
         got, errors = [], []
 
         def go():

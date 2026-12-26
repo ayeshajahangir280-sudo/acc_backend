@@ -46,6 +46,7 @@ MODULES = [
     ("inventory", "Inventory & van loading", "Finance", [VIEW, CREATE, EDIT, VOID, MANAGE]),
     ("ledger", "Ledger & vouchers", "Finance", [VIEW, CREATE, EDIT, VOID, MANAGE]),
     ("reports", "Reports", "Finance", [VIEW, EXPORT]),
+    ("einvoicing", "E-invoicing centre", "Finance", [VIEW, CREATE, EDIT, MANAGE]),
     ("chart_of_accounts", "Chart of accounts", "Setup", [VIEW, CREATE, EDIT]),
     ("contacts", "Customers & suppliers", "Setup", [VIEW, CREATE, EDIT, EXPORT]),
     ("settings", "Organization settings", "Setup", [VIEW, CREATE, EDIT, MANAGE]),
@@ -69,6 +70,7 @@ def _accountant():
     p["settings"].discard(MANAGE)
     p["users"] = {VIEW}
     p["sales_submissions"].discard(MANAGE)  # allocating invoice numbers is for owners and admins
+    p["einvoicing"].discard(MANAGE)  # settings, credentials and activation are for owners and admins
     return p
 
 
@@ -248,6 +250,11 @@ ROUTES = {
     "VoucherViewSet": ("ledger", {**EDITING, "void": VOID}, False, {}),
     "PartyViewSet": ("contacts", {"statement": VIEW, "statement_pdf": VIEW, "statement_email": EXPORT}, True, {}),
     "TaxRateViewSet": ("settings", {}, True, {}),
+    "MySubscriptionView": ("dashboard", {}, False, {}),
+    "EInvoiceSettingsViewSet": ("einvoicing", {"list": VIEW, "save": MANAGE, "stage": MANAGE, "run_tests": MANAGE, "activate": MANAGE,
+                                               "deactivate": MANAGE}, False, {}),
+    "EInvoiceViewSet": ("einvoicing", {"summary": VIEW, "queue": CREATE, "receive": CREATE, "retry": EDIT, "refresh": EDIT, "events": VIEW,
+                                       "xml": VIEW}, False, {}),
     "BranchViewSet": ("settings", {"create": MANAGE, "update": MANAGE, "partial_update": MANAGE}, True, {}),
     "BranchAccessViewSet": ("settings", {"create": MANAGE, "destroy": MANAGE}, True, {}),
     "MembershipViewSet": ("users", {"partial_update": MANAGE, "update": MANAGE, "destroy": MANAGE, "audit": MANAGE, "password_reset": MANAGE}, False, {}),

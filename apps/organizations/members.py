@@ -183,6 +183,9 @@ def invite(org, actor, *, email, role, permissions=None, full_name="", branch_id
     _check_grant(actor, role, permissions)
     full_name = " ".join(str(full_name or "").split())[:150]
     branch = _branch_for(org, branch_id)
+    from apps.subscriptions import limits
+
+    limits.check_seat(org)  # plan user limit, counting pending invitations (no effect without a plan)
     user = _find_user_by_email(email)
     if user is not None:
         existing = Membership.objects.filter(organization=org, user=user).first()
@@ -264,6 +267,10 @@ def update_member(org, actor, target, *, role=None, is_active=None, permissions=
     if new_perms != target.permissions:
         target.permissions = new_perms
         fields.append("permissions")
+    if is_active and not target.is_active:
+        from apps.subscriptions import limits
+
+        limits.check_seat(org, include_pending=False)
     if is_active is not None and is_active != target.is_active:
         target.is_active = is_active
         fields.append("is_active")
@@ -325,6 +332,11 @@ def accept(raw, *, username="", password="", email_login_user=None):
             raise DomainError(" ".join(e.messages), "weak_password")
         first, _, last = inv.full_name.partition(" ")
         user = User.objects.create_user(username=username, email=inv.email, password=password, first_name=first[:150], last_name=last[:150])
+    from apps.subscriptions import limits
+
+    _lock(inv.organization_id)  # same lock as invite / reactivate: two simultaneous acceptances cannot both take the last seat
+    if not Membership.objects.filter(organization=inv.organization, user=user).exists():
+        limits.check_seat(inv.organization, include_pending=False)
     m, created = Membership.objects.get_or_create(organization=inv.organization, user=user,
                                                   defaults={"role": inv.role, "permissions": inv.permissions, "invited_by": inv.invited_by})
     if not created and not m.is_active:

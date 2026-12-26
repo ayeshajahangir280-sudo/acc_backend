@@ -263,5 +263,5 @@ class IsolationAndPermissionTests(AccountingTestCase):
     def test_register_query_count_is_constant(self):
         for _ in range(5):
             self.sale()
-        with self.assertNumQueries(3):  # membership, count, page: constant, no per-row queries
+        with self.assertNumQueries(4):  # membership, subscription, count, page: constant, no per-row queries
             self.client.get("/api/v1/sales/invoices/")

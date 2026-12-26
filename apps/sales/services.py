@@ -41,6 +41,10 @@ def create_document(org, user, *, kind, party, date, items, branch=None, narrati
         return existing, False
     if party.organization_id != org.id or party.kind not in ("customer", "both") or not party.is_active:
         raise DomainError("Party must be an active customer of this organization.", "invalid_party")
+    if kind == SalesInvoice.Kind.INVOICE:
+        from apps.subscriptions import limits
+
+        limits.check_invoice(org)  # plan invoice limit (no effect for organizations without a plan)
 
     if due_date is not None and due_date < date:
         raise DomainError("Due date cannot be before the invoice date.", "invalid_due_date")

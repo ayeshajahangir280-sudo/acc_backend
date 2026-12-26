@@ -105,6 +105,9 @@ def run_profile(profile_id, as_of=None):
                     break
                 if p.created_by is None:
                     raise DomainError("The profile has no owner to post as; recreate it.", "no_owner")
+                from apps.subscriptions import access
+
+                access.assert_can_write(p.organization, "basic_invoicing" if p.side == "sales" else "purchases")  # plan / expiry
                 svc = sales_services if p.side == "sales" else purchase_services
                 items = [{"description": i.description, "quantity": i.quantity, "unit_price": i.unit_price, "tax_rate": i.tax_rate}
                          for i in p.items.all()]
@@ -207,6 +210,9 @@ def run_expense_profile(profile_id, as_of=None):
                     break
                 if p.created_by is None:
                     raise DomainError("The profile has no owner to post as; recreate it.", "no_owner")
+                from apps.subscriptions import access
+
+                access.assert_can_write(p.organization, "purchases")  # plan / expiry
                 exp, _ = expense_services.create_expense(
                     p.organization, p.created_by, date=d, expense_account=p.expense_account, paid_through=p.paid_through,
                     amount=p.amount, tax_rate=p.tax_rate, amount_includes_tax=p.amount_includes_tax, vendor=p.vendor,

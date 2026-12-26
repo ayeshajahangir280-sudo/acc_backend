@@ -44,6 +44,9 @@ class IsOrgMember(BasePermission):
             self.message = "This action is not permitted."
             return False
         if need is None or perms.has(membership, *need):
+            from apps.subscriptions import access
+
+            access.check(request, view, need)  # plan features and expired subscriptions (organizations without a plan: no effect)
             return True
         module, action = need
         labels = dict((m[0], m[1]) for m in perms.MODULES)

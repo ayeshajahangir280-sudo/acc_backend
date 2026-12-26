@@ -194,7 +194,7 @@ class ReportAccessTests(ReportBase):
         self.assertEqual(self.get("profit-loss/", self.as_user(self.bob, self.bakery)).status_code, 200)
 
     def test_report_query_counts_are_constant(self):
-        with self.assertNumQueries(3):  # membership, accounts, grouped lines
+        with self.assertNumQueries(4):  # membership, subscription, accounts, grouped lines
             self.get("trial-balance/")
 
 

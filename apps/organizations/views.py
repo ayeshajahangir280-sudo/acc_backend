@@ -42,6 +42,12 @@ def _member(user, org):
     return m
 
 
+def _writable(org):
+    from apps.subscriptions import access
+
+    access.assert_can_write(org)  # an expired / suspended / cancelled subscription is read-only (no effect without a plan)
+
+
 class OrganizationViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mixins.ListModelMixin,
                           mixins.UpdateModelMixin, viewsets.GenericViewSet):
     """Organizations the current user belongs to. Not scoped by header (it is how you pick one)."""
@@ -71,6 +77,7 @@ class OrganizationViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mi
         # Authorise before validating, so a non-admin gets 403 (not field errors) for any edit, including the period lock.
         org = self.get_object()
         _require(request.user, org, "settings", "manage")
+        _writable(org)
         return super().update(request, *args, **kwargs)
 
     def perform_update(self, serializer):
@@ -106,6 +113,7 @@ class OrganizationViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mi
         org = self.get_object()
         if not perms.has(_member(request.user, org), "settings", "manage"):
             raise PermissionDenied("Only owners/admins can close a fiscal year.")
+        _writable(org)
         try:
             year_end = datetime.date.fromisoformat(str(request.data.get("year_end")))
         except ValueError:
@@ -118,6 +126,7 @@ class OrganizationViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mi
         org = self.get_object()
         if _member(request.user, org).role != "owner":
             raise PermissionDenied("Only the owner can reopen a fiscal year.")
+        _writable(org)
         try:
             year_end = datetime.date.fromisoformat(str(request.data.get("year_end")))
         except ValueError:

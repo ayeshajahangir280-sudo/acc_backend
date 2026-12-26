@@ -82,7 +82,7 @@ class MeView(APIView):
 
         ms = Membership.objects.filter(user=request.user, is_active=True, organization__is_active=True).select_related("organization")
         u = request.user
-        return Response({"id": u.id, "username": u.get_username(), "email": u.email,
+        return Response({"id": u.id, "username": u.get_username(), "email": u.email, "is_platform_admin": bool(u.is_superuser),
                          "memberships": [{"organization": m.organization_id, "organization_name": m.organization.name, "role": m.role} for m in ms]})
 
 
