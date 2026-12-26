@@ -64,8 +64,35 @@ class LoginView(APIView):
         user = authenticate(username=username, password=request.data.get("password"))
         if user is None or not user.is_active:
             return Response({"detail": "Invalid credentials."}, status=400)
+        from apps.administration.access import account_status
+
+        st = account_status(user)
+        if st == "pending":
+            return Response({"detail": "Your registration is waiting for administrator approval. You will be able to sign in once it is approved.",
+                             "code": "account_pending"}, status=403)
+        if st == "rejected":
+            return Response({"detail": "Your registration was not approved. Contact the administrator.", "code": "account_rejected"}, status=403)
         token, _ = Token.objects.get_or_create(user=user)
         return Response({"token": token.key})
+
+
+class RegisterView(APIView):
+    """Public sign-up. Creates a PENDING account and organization; nothing is usable until a platform administrator approves."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    def post(self, request):
+        from apps.administration import services
+
+        d = request.data
+        user, org = services.register(full_name=d.get("full_name", ""), username=d.get("username", ""), email=d.get("email", ""),
+                                      password=d.get("password", ""), organization_name=d.get("organization_name", ""), plan=d.get("plan", ""),
+                                      billing_period=d.get("billing_period", "monthly"))
+        return Response({"detail": "Registration received. An administrator will review it; you can sign in once it is approved.",
+                         "code": "registration_pending"}, status=201)
 
 
 class LogoutView(APIView):
@@ -82,8 +109,11 @@ class MeView(APIView):
 
         ms = Membership.objects.filter(user=request.user, is_active=True, organization__is_active=True).select_related("organization")
         u = request.user
-        return Response({"id": u.id, "username": u.get_username(), "email": u.email, "is_platform_admin": bool(u.is_superuser),
-                         "memberships": [{"organization": m.organization_id, "organization_name": m.organization.name, "role": m.role} for m in ms]})
+        from apps.administration.access import is_platform_admin
+
+        return Response({"id": u.id, "username": u.get_username(), "email": u.email, "is_platform_admin": is_platform_admin(u),
+                         "memberships": [{"organization": m.organization_id, "organization_name": m.organization.name, "role": m.role,
+                                          "approval_status": m.organization.approval_status, "approval_note": m.organization.approval_note} for m in ms]})
 
 
 class InvitationLookupView(APIView):

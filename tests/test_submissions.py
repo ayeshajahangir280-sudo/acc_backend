@@ -101,7 +101,7 @@ class SubmissionTests(AccountingTestCase):
     def test_sales_is_refused_by_every_other_endpoint(self):
         allowed = perms.SALES_VIEWS | {"OrganizationViewSet", "LoginView", "LogoutView", "MeView", "InvitationLookupView",
                                        "InvitationAcceptView", "PasswordResetConfirmView", "PermissionCatalogView", "APIRootView", "RedirectView",
-                                       "PlanViewSet"}  # price list: readable by any signed-in user, writable only by the platform admin
+                                       "PlanViewSet", "RegisterView", "PublicPlansView"}  # price list: readable by any signed-in user, writable only by the platform admin
         checked = []
 
         def walk(patterns, prefix=""):

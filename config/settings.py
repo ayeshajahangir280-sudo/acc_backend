@@ -64,6 +64,7 @@ INSTALLED_APPS = [
     "apps.submissions",
     "apps.einvoicing",
     "apps.subscriptions",
+    "apps.administration",
 ]
 
 MIDDLEWARE = [
@@ -136,7 +137,7 @@ STORAGES = {
 }
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.TokenAuthentication"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["apps.administration.authentication.ApprovedTokenAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
@@ -181,3 +182,7 @@ FRONTEND_URL = os.environ.get("FRONTEND_URL", "")
 # E-invoicing: production transmission stays off until the integration is verified against the official specification.
 EINVOICE_PRODUCTION_ENABLED = os.environ.get("EINVOICE_PRODUCTION_ENABLED", "").lower() in ("1", "true", "yes")
 EINVOICE_ENCRYPTION_KEY = os.environ.get("EINVOICE_ENCRYPTION_KEY", "")
+
+# False (the product rule): only platform administrators create organizations and add users. The test suite sets True for the
+# pre-existing owner-driven flows; the approval tests set it False.
+SELF_SERVICE_ACCESS = False

@@ -30,6 +30,11 @@ class IsOrgMember(BasePermission):
         )
         if membership is None:
             return False
+        if membership.organization.approval_status != "approved":
+            from apps.core.errors import Forbidden
+
+            raise Forbidden("This organization is " + ("waiting for administrator approval." if membership.organization.approval_status == "pending"
+                                                       else "not approved.") , "organization_not_approved")
         request.organization = membership.organization
         request.membership = membership
         from . import perms

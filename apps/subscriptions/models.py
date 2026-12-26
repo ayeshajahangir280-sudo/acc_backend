@@ -18,6 +18,7 @@ FEATURES = {
     "purchases": "Purchase management",
     "inventory": "Inventory",
     "advanced_reports": "Advanced reports",
+    "multiple_users": "Multiple users",
     "priority_support": "Priority support",
 }
 
@@ -69,6 +70,7 @@ class Subscription(OrgOwned):
     price = models.DecimalField(max_digits=10, decimal_places=2)  # snapshot at assignment / renewal: later plan price changes do not reprice it
     currency = models.CharField(max_length=3, default="AED")
     notes = models.CharField(max_length=300, blank=True)
+    is_trial = models.BooleanField(default=False)  # an administrator-authorised trial: no payment yet; a recorded payment ends the trial status
     # Payment readiness only. Nothing in the software charges anyone; these are filled by a future payment integration.
     payment_provider = models.CharField(max_length=30, blank=True)
     external_customer_id = models.CharField(max_length=120, blank=True)
@@ -90,3 +92,22 @@ class SubscriptionEvent(OrgOwned):
 
     class Meta:
         ordering = ["-id"]
+
+
+class SubscriptionPayment(OrgOwned):
+    """A payment an administrator recorded by hand (bank transfer, cash, cheque...). The software takes no payments itself."""
+
+    subscription = models.ForeignKey(Subscription, on_delete=models.PROTECT, related_name="payments")
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    currency = models.CharField(max_length=3, default="AED")
+    method = models.CharField(max_length=30, blank=True)
+    reference = models.CharField(max_length=120, blank=True)
+    paid_on = models.DateField()
+    period_start = models.DateField()
+    period_end = models.DateField()  # the subscription was valid through this day after the payment
+    note = models.CharField(max_length=300, blank=True)
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["-paid_on", "-id"]
+        constraints = [models.UniqueConstraint(fields=["organization", "reference"], condition=~Q(reference=""), name="uniq_payment_reference")]

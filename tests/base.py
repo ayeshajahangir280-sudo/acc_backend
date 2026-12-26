@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 from rest_framework.test import APIClient, APITestCase
 
 from apps.ledger.models import Account, JournalLine
@@ -12,6 +13,7 @@ User = get_user_model()
 D = Decimal
 
 
+@override_settings(SELF_SERVICE_ACCESS=True)  # owner-driven flows predate the admin-only rule; tests/test_administration.py sets False
 class AccountingTestCase(APITestCase):
     """Two isolated organizations (bakery, other) with one owner each, plus helpers."""
 

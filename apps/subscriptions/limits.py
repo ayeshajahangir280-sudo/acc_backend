@@ -31,6 +31,14 @@ def used_seats(org, include_pending=True):
     return n
 
 
+def seat_cap(plan):
+    """How many users a plan allows. "Multiple users" is a Premium feature in the price list, so a plan without it is single-user.
+    With it, plan.max_users is the configurable cap (empty = unlimited; the administrator sets the number)."""
+    if "multiple_users" not in (plan.features or []):
+        return 1
+    return plan.max_users
+
+
 def check_invoice(org):
     sub = access.current(org)
     if sub is None or sub.plan.max_invoices_per_month is None:
@@ -42,8 +50,9 @@ def check_invoice(org):
 
 def check_seat(org, include_pending=True):
     sub = access.current(org)
-    if sub is None or sub.plan.max_users is None:
+    cap = None if sub is None else seat_cap(sub.plan)
+    if cap is None:
         return
-    if used_seats(org, include_pending) >= sub.plan.max_users:
-        raise Forbidden(f"The {sub.plan.name} plan allows {sub.plan.max_users} user(s) and all seats are used. Upgrade the plan to add more.",
+    if used_seats(org, include_pending) >= cap:
+        raise Forbidden(f"The {sub.plan.name} plan allows {cap} user(s) and all seats are used. Upgrade the plan to add more.",
                         "user_limit_reached")

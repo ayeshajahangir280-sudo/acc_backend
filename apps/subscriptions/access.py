@@ -47,6 +47,9 @@ def feature_for(module, view_name):
 def check(request, view, need):
     """Called by IsOrgMember after the role / permission check has passed. Raises Forbidden with a specific code."""
     sub = current(request.organization)
+    if sub is None and request.organization.self_registered:
+        raise Forbidden("This organization has no active subscription yet. Your administrator activates it once a plan is paid or a trial is authorised.",
+                        "subscription_required")
     if sub is None:
         return  # no subscription: unrestricted (every existing organization)
     state = effective_status(sub)
@@ -69,6 +72,8 @@ def check(request, view, need):
 def assert_can_write(org, feature=None):
     """For writes that do not pass through the request permission class (scheduled jobs, organization-level actions)."""
     sub = current(org)
+    if sub is None and org.self_registered:
+        raise Forbidden("This organization has no active subscription yet.", "subscription_required")
     if sub is None:
         return
     state = effective_status(sub)

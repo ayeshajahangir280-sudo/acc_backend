@@ -1,7 +1,7 @@
 from django.db.models import Count
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -9,17 +9,11 @@ from apps.core.errors import DomainError
 from apps.core.permissions import IsOrgMember
 from apps.organizations.models import Organization
 
+from apps.administration import audit
+from apps.administration.access import IsPlatformAdmin, is_platform_admin
+
 from . import access, limits, services
 from .models import FEATURES, Plan, Subscription, SubscriptionEvent
-
-
-class IsPlatformAdmin(BasePermission):
-    """The platform operator (a Django superuser), not an organization owner."""
-
-    message = "Only the platform administrator can do this."
-
-    def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated and request.user.is_superuser)
 
 
 class PlanSerializer(serializers.ModelSerializer):
@@ -54,7 +48,17 @@ class PlanViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        return qs if self.request.user.is_superuser else qs.filter(is_active=True)
+        return qs if is_platform_admin(self.request.user) else qs.filter(is_active=True)
+
+    def perform_create(self, serializer):
+        plan = serializer.save()
+        audit.log(self.request, "plan_created", target_type="plan", target_id=plan.id, target_label=plan.name, monthly=plan.monthly_price)
+
+    def perform_update(self, serializer):
+        before = {k: str(getattr(serializer.instance, k)) for k in serializer.validated_data}
+        plan = serializer.save()
+        changed = {k: f"{before[k]} -> {getattr(plan, k)}" for k in before if before[k] != str(getattr(plan, k))}
+        audit.log(self.request, "plan_updated", target_type="plan", target_id=plan.id, target_label=plan.name, **changed)
 
     @action(detail=False, methods=["get"])
     def features(self, request):
@@ -66,7 +70,7 @@ def _sub_data(sub, with_usage=True):
            "plan_name": sub.plan.name, "billing_period": sub.billing_period, "status": sub.status, "effective_status": access.effective_status(sub),
            "started_on": sub.started_on, "current_period_start": sub.current_period_start, "current_period_end": sub.current_period_end,
            "grace_days": sub.grace_days, "price": str(sub.price), "currency": sub.currency, "notes": sub.notes,
-           "payment_provider": sub.payment_provider}
+           "payment_provider": sub.payment_provider, "is_trial": sub.is_trial}
     if with_usage:
         out["usage"] = {"invoices_this_month": limits.invoices_this_month(sub.organization), "users": limits.used_seats(sub.organization, False)}
     return out
@@ -125,21 +129,52 @@ class SubscriptionAdminViewSet(viewsets.ViewSet):
         d = request.data
         sub = services.assign(self._org(pk), request.user, plan=d.get("plan"), billing_period=d.get("billing_period", "monthly"),
                               grace_days=int(d.get("grace_days", 7)), notes=str(d.get("notes", "")))
+        audit.log(request, "subscription_assigned", target_type="organization", target_id=sub.organization_id, target_label=sub.organization.name,
+                  plan=sub.plan.name, period=sub.billing_period)
         return Response(_sub_data(sub), status=201)
 
     @action(detail=True, methods=["post"], url_path="change-plan")
     def change_plan(self, request, pk=None):
         d = request.data
         sub = services.change_plan(self._org(pk), request.user, plan=d.get("plan"), billing_period=d.get("billing_period"), note=str(d.get("note", "")))
+        audit.log(request, "subscription_plan_changed", target_type="organization", target_id=sub.organization_id, target_label=sub.organization.name,
+                  plan=sub.plan.name, period=sub.billing_period)
         return Response(_sub_data(sub))
 
     @action(detail=True, methods=["post"])
     def renew(self, request, pk=None):
-        return Response(_sub_data(services.renew(self._org(pk), request.user, note=str(request.data.get("note", "")))))
+        sub = services.renew(self._org(pk), request.user, note=str(request.data.get("note", "")))
+        audit.log(request, "subscription_renewed_without_payment", target_type="organization", target_id=sub.organization_id, target_label=sub.organization.name,
+                  until=sub.current_period_end)
+        return Response(_sub_data(sub))
+
+    @action(detail=True, methods=["post"], url_path="record-payment")
+    def record_payment(self, request, pk=None):
+        """Money received outside the software (bank transfer, cash...). Atomic: the payment is stored and the subscription extended together,
+        or neither. The same reference (or the same amount/date/method with no reference) cannot be recorded twice."""
+        from apps.administration.views import parse_payment
+
+        payment = parse_payment(request.data)
+        sub = services.renew(self._org(pk), request.user, note=payment["note"], payment=payment)
+        audit.log(request, "payment_recorded", target_type="organization", target_id=sub.organization_id, target_label=sub.organization.name,
+                  amount=payment["amount"], reference=payment["reference"], method=payment["method"], valid_until=sub.current_period_end)
+        return Response(_sub_data(sub), status=201)
+
+    @action(detail=True, methods=["get"])
+    def payments(self, request, pk=None):
+        from .models import SubscriptionPayment
+
+        rows = SubscriptionPayment.objects.filter(organization=self._org(pk)).select_related("recorded_by")
+        return Response([{"id": p.id, "amount": str(p.amount), "currency": p.currency, "method": p.method, "reference": p.reference, "paid_on": p.paid_on,
+                          "period_start": p.period_start, "period_end": p.period_end, "note": p.note,
+                          "recorded_by": p.recorded_by.username if p.recorded_by else None} for p in rows])
 
     @action(detail=True, methods=["post"], url_path="set-status")
     def set_status(self, request, pk=None):
-        return Response(_sub_data(services.set_status(self._org(pk), request.user, request.data.get("status"), str(request.data.get("note", "")))))
+        sub = services.set_status(self._org(pk), request.user, request.data.get("status"), str(request.data.get("note", "")))
+        audit.log(request, "subscription_status_changed", target_type="organization", target_id=sub.organization_id, target_label=sub.organization.name,
+                  status=sub.status, note=request.data.get("note", ""))
+        return Response(_sub_data(sub))
 
     @action(detail=True, methods=["get"])
     def history(self, request, pk=None):
@@ -159,9 +194,24 @@ class MySubscriptionView(APIView):
         data = _sub_data(sub)
         plan = sub.plan
         data.update({"subscribed": True, "features": [{"key": f, "label": FEATURES.get(f, f)} for f in plan.features],
-                     "limits": {"invoices_per_month": plan.max_invoices_per_month, "users": plan.max_users}})
+                     "limits": {"invoices_per_month": plan.max_invoices_per_month, "users": limits.seat_cap(plan)},
+                     "payments": [{"amount": str(p.amount), "currency": p.currency, "paid_on": p.paid_on, "reference": p.reference, "valid_until": p.period_end}
+                                  for p in sub.payments.all()[:10]],
+                     "priority_support": "priority_support" in (plan.features or [])})
         if data["effective_status"] == "grace":
             data["warning"] = "Your subscription period has ended. Renew before the grace period ends to avoid read-only access."
         elif data["effective_status"] in ("expired", "suspended", "cancelled"):
             data["warning"] = f"Your subscription is {data['effective_status']}: the data is read-only until it is renewed."
         return Response(data)
+
+
+class PublicPlansView(APIView):
+    """Public price list for the registration page: active plans, exact prices and features. No limits or internal data."""
+
+    permission_classes = []
+    authentication_classes = []
+
+    def get(self, request):
+        return Response([{"code": p.code, "name": p.name, "description": p.description, "currency": p.currency, "monthly_price": str(p.monthly_price),
+                          "annual_price": str(p.annual_price), "features": [{"key": f, "label": FEATURES.get(f, f)} for f in p.features],
+                          "pricing_confirmed": p.pricing_status == "confirmed"} for p in Plan.objects.filter(is_active=True)])

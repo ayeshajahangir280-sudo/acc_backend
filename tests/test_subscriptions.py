@@ -169,7 +169,7 @@ class RestrictionTests(Base):
         self.assign(plan="starter")  # 1 user: the owner
         r = self.client.post(f"{API}/invitations/", {"email": "new@example.com", "role": "accountant"}, format="json")
         self.assertEqual((r.status_code, r.data["code"]), (403, "user_limit_reached"))
-        Plan.objects.filter(pk=self.starter.pk).update(max_users=2)
+        Plan.objects.filter(pk=self.starter.pk).update(max_users=2, features=self.starter.features + ["multiple_users"])
         self.assertEqual(self.client.post(f"{API}/invitations/", {"email": "new@example.com", "role": "accountant"}, format="json").status_code, 201)
         r = self.client.post(f"{API}/invitations/", {"email": "more@example.com", "role": "accountant"}, format="json")
         self.assertEqual(r.data["code"], "user_limit_reached")  # the pending invitation holds the seat
@@ -345,7 +345,7 @@ class SeatRaceTests(TransactionTestCase):
         self.actor = Membership.objects.get(user=self.owner)
         # (TransactionTestCase flushes the migration-seeded plans between tests, so create the plan here)
         self.plan = Plan.objects.update_or_create(code="business", defaults=dict(
-            name="Business", monthly_price=59, annual_price=590, features=["basic_invoicing"], max_users=2, pricing_status="confirmed"))[0]
+            name="Business", monthly_price=59, annual_price=590, features=["basic_invoicing", "multiple_users"], max_users=2, pricing_status="confirmed"))[0]
 
     def run_threads(self, fn, n):
         ok, refused, errors = [], [], []

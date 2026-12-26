@@ -28,6 +28,22 @@ class Organization(TimeStamped):
     approval_min_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     # Income account preselected on new sales invoice lines (and used when a line names none). NULL = built-in Sales Revenue.
     default_income_account = models.ForeignKey("ledger.Account", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    # Platform approval. Every organization that existed before approvals were introduced is "approved" (the column default), so
+    # nobody loses access. Only a self-registered organization starts "pending" and has no access until an administrator approves it.
+    class Approval(models.TextChoices):
+        PENDING = "pending", "Pending approval"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    approval_status = models.CharField(max_length=10, choices=Approval.choices, default=Approval.APPROVED)
+    approval_note = models.CharField(max_length=300, blank=True)
+    approval_decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    approval_decided_at = models.DateTimeField(null=True, blank=True)
+    requested_plan = models.CharField(max_length=30, blank=True)  # plan code the applicant chose at registration
+    requested_billing_period = models.CharField(max_length=8, blank=True)
+    # True for an organization created through public registration. Such an organization is never unrestricted: it needs a subscription
+    # (paid, or an explicitly authorised trial) before it has accounting access. Existing organizations keep False (full access).
+    self_registered = models.BooleanField(default=False)
 
     def __str__(self):
         return self.name

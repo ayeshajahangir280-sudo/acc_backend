@@ -45,6 +45,11 @@ def _member(user, org):
 def _writable(org):
     from apps.subscriptions import access
 
+    if org.approval_status != "approved":
+        from apps.core.errors import Forbidden
+
+        raise Forbidden("This organization has not been approved by an administrator.", "organization_not_approved")
+
     access.assert_can_write(org)  # an expired / suspended / cancelled subscription is read-only (no effect without a plan)
 
 
@@ -63,6 +68,14 @@ class OrganizationViewSet(mixins.CreateModelMixin, mixins.RetrieveModelMixin, mi
         ).order_by("name")
 
     def perform_create(self, serializer):
+        from django.conf import settings
+
+        from apps.administration.access import is_platform_admin
+
+        if not (settings.SELF_SERVICE_ACCESS or is_platform_admin(self.request.user)):
+            from apps.core.errors import Forbidden
+
+            raise Forbidden("Only a platform administrator can create an organization.", "admin_only")
         roles = set(Membership.objects.filter(user=self.request.user, is_active=True).values_list("role", flat=True))
         if roles == {Membership.Role.SALES}:
             raise PermissionDenied("Your account can only submit invoices.")
@@ -242,8 +255,14 @@ class InvitationViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.ReadOn
                          "emailed": emailed}, status=status_code)
 
     def create(self, request, *args, **kwargs):
+        from django.conf import settings
+
         from . import members
 
+        if not settings.SELF_SERVICE_ACCESS:
+            from apps.core.errors import Forbidden
+
+            raise Forbidden("Only a platform administrator can add users. Ask your administrator.", "admin_only")
         kind, obj, raw = members.invite(request.organization, request.membership, email=request.data.get("email"),
                                         role=request.data.get("role") or Membership.Role.ACCOUNTANT,
                                         permissions=request.data.get("permissions"), full_name=request.data.get("full_name"),

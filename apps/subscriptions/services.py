@@ -53,16 +53,43 @@ def _period(value):
 
 
 @transaction.atomic
-def assign(org, actor, *, plan, billing_period="monthly", start=None, grace_days=7, notes=""):
+def assign(org, actor, *, plan, billing_period="monthly", start=None, grace_days=7, notes="", trial_days=None, payment=None):
+    """trial_days: an explicitly authorised trial (no payment, ends after that many days). payment: dict of a payment already received."""
     if Subscription.objects.filter(organization=org).exists():
         raise DomainError("This organization already has a subscription. Change its plan instead.", "already_subscribed")
     plan, billing_period = _plan(plan), _period(billing_period)
     start = start or timezone.localdate()
+    end = start + timedelta(days=int(trial_days) - 1) if trial_days else add_period(start, billing_period)
     sub = Subscription.objects.create(organization=org, plan=plan, billing_period=billing_period, started_on=start, current_period_start=start,
-                                      current_period_end=add_period(start, billing_period), grace_days=grace_days, price=_price(plan, billing_period),
-                                      currency=plan.currency, notes=notes[:300])
-    _event(sub, "assigned", actor, to_plan=plan, period=billing_period, price=sub.price)
+                                      current_period_end=end, grace_days=grace_days, price=_price(plan, billing_period),
+                                      currency=plan.currency, notes=notes[:300], is_trial=bool(trial_days))
+    _event(sub, "trial_started" if trial_days else "assigned", actor, to_plan=plan, period=billing_period, price=sub.price, until=end)
+    if payment is not None:
+        _record_payment(sub, actor, payment)
+        _event(sub, "payment_recorded", actor, to_plan=plan, amount=payment["amount"], until=end)
     return sub
+
+
+def _check_duplicate(sub, payment):
+    from .models import SubscriptionPayment
+
+    ref = (payment.get("reference") or "").strip()
+    dup = SubscriptionPayment.objects.filter(organization_id=sub.organization_id)
+    dup = dup.filter(reference__iexact=ref) if ref else dup.filter(amount=payment["amount"], paid_on=payment["paid_on"], method=payment.get("method", ""), reference="")
+    if dup.exists():
+        raise DomainError("This payment has already been recorded" + (f" (reference {ref})." if ref else " (same amount, date and method). Add a reference if it is a different payment."),
+                          "duplicate_payment")
+
+
+def _record_payment(sub, actor, payment):
+    """Store a manually recorded payment. Duplicate protection: the same reference, or (without a reference) the same amount, date and
+    method, is refused for this organization. Call with the subscription row locked (inside the caller's transaction)."""
+    from .models import SubscriptionPayment
+
+    _check_duplicate(sub, payment)
+    ref = (payment.get("reference") or "").strip()
+    return SubscriptionPayment.objects.create(organization_id=sub.organization_id, subscription=sub, currency=sub.currency, period_start=sub.current_period_start,
+                                              period_end=sub.current_period_end, recorded_by=actor, **{**payment, "reference": ref})
 
 
 @transaction.atomic
@@ -71,8 +98,9 @@ def change_plan(org, actor, *, plan, billing_period=None, note=""):
     new, period = _plan(plan), _period(billing_period or sub.billing_period)
     if new.pk == sub.plan_id and period == sub.billing_period:
         raise DomainError("The organization is already on this plan and billing period.", "no_change")
-    if new.max_users is not None and limits.used_seats(org, include_pending=False) > new.max_users:
-        raise DomainError(f"{new.name} allows {new.max_users} user(s) but {limits.used_seats(org, include_pending=False)} are active. "
+    cap = limits.seat_cap(new)
+    if cap is not None and limits.used_seats(org, include_pending=False) > cap:
+        raise DomainError(f"{new.name} allows {cap} user(s) but {limits.used_seats(org, include_pending=False)} are active. "
                           "Deactivate users first.", "downgrade_blocked")
     old = sub.plan
     action = ("upgraded" if new.sort_order > old.sort_order else "downgraded" if new.sort_order < old.sort_order else "period_changed")
@@ -83,15 +111,22 @@ def change_plan(org, actor, *, plan, billing_period=None, note=""):
 
 
 @transaction.atomic
-def renew(org, actor, *, note=""):
+def renew(org, actor, *, note="", payment=None):
     """Extend by one billing period. The payment itself happens outside the software; the note records its reference."""
     sub = Subscription.objects.select_for_update().select_related("plan").get(organization=org)
+    if payment is not None:  # duplicate check first (under the subscription lock) so a refused payment changes nothing
+        probe = dict(payment)
+        _check_duplicate(sub, probe)
     today = timezone.localdate()
     start = sub.current_period_end + timedelta(days=1) if sub.current_period_end >= today else today
     sub.current_period_start, sub.current_period_end = start, add_period(start, sub.billing_period)
     sub.price, sub.currency, sub.status = _price(sub.plan, sub.billing_period), sub.plan.currency, "active"
+    if payment is not None:
+        sub.is_trial = False  # a payment ends the trial
     sub.save()
     _event(sub, "renewed", actor, to_plan=sub.plan, note=note, until=sub.current_period_end, price=sub.price)
+    if payment is not None:
+        _record_payment(sub, actor, payment)
     return sub
 
 
