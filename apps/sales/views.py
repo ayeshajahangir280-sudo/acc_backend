@@ -104,6 +104,18 @@ class SalesInvoiceViewSet(CorrectableMixin, DocumentPdfMixin, CreditActionsMixin
             doc, created = self._create(request.data)
         return Response(SalesInvoiceSerializer(doc, context=self.get_serializer_context()).data, status=201 if created else 200)
 
+    @action(detail=True, methods=["get"], url_path="submission-file")
+    def submission_file(self, request, pk=None):
+        """The invoice photo / PDF the salesperson submitted, for an invoice created by processing a submission."""
+        from apps.submissions.models import InvoiceSubmission
+        from apps.submissions.views import serve_file
+
+        doc = self.get_object()
+        sub = InvoiceSubmission.objects.filter(organization=request.organization, sales_invoice=doc).exclude(file="").first()
+        if sub is None:
+            raise DomainError("This invoice has no submitted document.", "no_document")
+        return serve_file(sub)
+
     def _create(self, data):
         request = self.request
         ser = SalesInvoiceSerializer(data=data, context=self.get_serializer_context())

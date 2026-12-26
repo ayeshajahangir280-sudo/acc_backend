@@ -24,6 +24,20 @@ def is_reviewer(request):
     return perms.has(request.membership, "sales_submissions", perms.VIEW)
 
 
+def serve_file(sub):
+    """The stored document, streamed with hardened headers. Callers have already checked who may see this submission."""
+    try:
+        handle = sub.file.open("rb")
+    except (FileNotFoundError, OSError, ValueError):
+        raise Http404("The file is no longer available.")
+    ext = {"application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg"}.get(sub.content_type, "bin")
+    response = FileResponse(handle, content_type=sub.content_type, filename=f"submission-{sub.pk}.{ext}")
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
 class SubmissionSerializer(serializers.ModelSerializer):
     submitted_by_name = serializers.CharField(source="submitted_by.username", read_only=True, default=None)
     submitted_at = serializers.DateTimeField(source="created_at", read_only=True)
@@ -129,17 +143,14 @@ class SubmissionViewSet(OrgScopedMixin, mixins.CreateModelMixin, viewsets.ReadOn
 
     @action(detail=True, methods=["get"])
     def file(self, request, pk=None):
-        sub = self.get_object()
-        try:
-            handle = sub.file.open("rb")
-        except (FileNotFoundError, OSError):
-            raise Http404("The file is no longer available.")
-        ext = {"application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg"}.get(sub.content_type, "bin")
-        response = FileResponse(handle, content_type=sub.content_type, filename=f"submission-{sub.pk}.{ext}")
-        response["X-Content-Type-Options"] = "nosniff"
-        response["Content-Security-Policy"] = "default-src 'none'; sandbox"
-        response["Cache-Control"] = "private, no-store"
-        return response
+        return serve_file(self.get_object())
+
+    @action(detail=True, methods=["post"])
+    def process(self, request, pk=None):
+        """Create and post the sales invoice for this submission, link it, mark it processed (one transaction)."""
+        self.get_object()
+        sub = services.process(request.organization, request.user, request.membership, pk)
+        return Response(self.get_serializer(self.get_queryset().get(pk=sub.pk)).data)
 
     @action(detail=True, methods=["post"])
     def review(self, request, pk=None):

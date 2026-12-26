@@ -216,7 +216,7 @@ CREDITS = {"credit_list": VIEW, "credit": VIEW, "apply_credit": CREATE, "unapply
 # view class name -> (module or callable(request, view) -> module, {drf action: permission action | {METHOD: action}},
 #                     reference_gets, {drf action: module override})
 ROUTES = {
-    "SalesInvoiceViewSet": (_sales_doc, {**DOC}, False, {k: "customer_credits" for k in CREDITS}),
+    "SalesInvoiceViewSet": (_sales_doc, {**DOC, "submission_file": VIEW}, False, {k: "customer_credits" for k in CREDITS}),
     # approve / reject: gated at "create or approve" here; the approval service then requires "approve" and answers 403
     # approval_forbidden (the long-standing error code clients rely on).
     "PurchaseInvoiceViewSet": (_purchase_doc, {**DOC, "approve": DECIDE, "reject": DECIDE}, False, {k: "supplier_credits" for k in CREDITS}),
@@ -255,9 +255,9 @@ ROUTES = {
     "AuditLogView": ("users", {}, False, {}),
     "SubmissionViewSet": (("submit_invoices", "sales_submissions"),
                           {"create": CREATE, "file": VIEW, "summary": VIEW, "my_branches": VIEW, "review": EDIT, "history": VIEW,
-                           "reviewer_options": VIEW, "portal": VIEW, "cancel_number": CREATE, "customers": CREATE},
+                           "reviewer_options": VIEW, "portal": VIEW, "cancel_number": CREATE, "customers": CREATE, "process": EDIT},
                           False, {"create": "submit_invoices", "review": "sales_submissions", "history": "sales_submissions",
-                                  "reviewer_options": "sales_submissions", "cancel_number": "submit_invoices",
+                                  "reviewer_options": "sales_submissions", "cancel_number": "submit_invoices", "process": "sales_submissions",
                                   "customers": "submit_invoices", "portal": "submit_invoices"}),
     "InvoiceNumberRangeViewSet": ("sales_submissions", {"create": MANAGE, "partial_update": MANAGE, "numbers": VIEW}, False, {}),
     "NotificationViewSet": (("submit_invoices", "sales_submissions"), {"mark_read": VIEW}, False, {}),

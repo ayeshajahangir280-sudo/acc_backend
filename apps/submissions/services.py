@@ -233,3 +233,63 @@ def link_created_invoice(org, user, membership, submission_id, doc):
         raise DomainError(f"The invoice total ({doc.total}) must equal the submitted amount ({sub.amount}). "
                           "Adjust the lines or the tax so they match, or reject the submission.", "amount_mismatch")
     return review(sub, user, status=S.PROCESSED, sales_invoice=doc, set_invoice=True)
+
+
+def invoice_tax(org, amount):
+    """Split a submitted amount (the invoice total, tax included) using the organization's configured default tax rate.
+
+    Returns (unit_price, tax_rate). Refuses unless exactly one active default tax rate is configured, and unless the split
+    reproduces the submitted amount to the cent: an invoice that does not match what the salesperson invoiced is never created."""
+    from apps.core.money import line_amounts
+    from apps.taxes.models import TaxRate
+
+    defaults = list(TaxRate.objects.filter(organization=org, is_default=True, is_active=True))
+    if not defaults:
+        raise DomainError("No default tax rate is configured. Set one in Settings → Tax rates (use a 0% rate if the business is not "
+                          "charging tax), then process the submission again.", "tax_not_configured")
+    if len(defaults) > 1:
+        raise DomainError("More than one default tax rate is configured, so the tax treatment is ambiguous. Keep a single default "
+                          "in Settings → Tax rates.", "tax_ambiguous")
+    rate = defaults[0].rate
+    net = (amount / (1 + rate / Decimal(100))).quantize(Decimal("0.01"))
+    for candidate in (net, net - Decimal("0.01"), net + Decimal("0.01")):
+        if line_amounts(1, candidate, rate)[2] == amount:
+            return candidate, rate
+    raise DomainError(f"The amount {amount} cannot be split into a net price and {rate}% tax that add up exactly. "
+                      "Reject the submission or enter the invoice manually.", "tax_split_failed")
+
+
+def process(org, user, membership, submission_id):
+    """Create and post the sales invoice for a submission, link it, and mark the submission processed: one transaction.
+
+    One generic line for the submitted amount (tax-inclusive), the organization's default tax rate, today's date, booked to the
+    organization's configured default income account. Anything missing or wrong raises and rolls everything back."""
+    from apps.ledger import income
+    from apps.sales import services as sales_services
+
+    if not (perms.has(membership, "sales_submissions", perms.EDIT) and perms.has(membership, "sales_invoices", perms.CREATE)):
+        raise Forbidden("Processing needs access to Sales submissions and permission to create sales invoices.", "forbidden")
+    if not str(submission_id).isdigit() or not reviewable(org, membership).filter(pk=submission_id).exists():
+        raise DomainError("Submission not found.", "submission_not_found")
+    with transaction.atomic():
+        sub = InvoiceSubmission.objects.select_for_update().select_related("customer", "branch").get(pk=submission_id)
+        if sub.status in (S.PROCESSED, S.REJECTED) or sub.sales_invoice_id:
+            raise DomainError("This submission has already been processed or rejected.", "already_processed")
+        if sub.customer_id is None or sub.amount is None:
+            raise DomainError("This older submission has no customer or amount, so it cannot be processed automatically. "
+                              "Reject it or create the invoice manually.", "submission_incomplete")
+        account = getattr(org, "default_income_account", None)
+        if account is None or not income.is_eligible(org, account):
+            raise DomainError("Set the default income account first (Settings → Organization → Default income account), "
+                              "then process the submission again.", "income_account_not_configured")
+        if not sub.customer.is_active:
+            raise DomainError("The customer on this submission is inactive. Reactivate the customer first.", "invalid_customer")
+        unit_price, rate = invoice_tax(org, sub.amount)
+        item = {"description": f"Sales invoice {sub.invoice_number}", "quantity": Decimal("1"), "unit_price": unit_price,
+                "tax_rate": rate, "income_account": account}
+        narration = f"Sales submission: manual invoice {sub.invoice_number}"[:250]
+        doc, _ = sales_services.create_document(org, user, kind="invoice", party=sub.customer, date=timezone.localdate(), items=[item],
+                                                branch=sub.branch, narration=narration, idempotency_key=f"submission-{sub.pk}")
+        if doc.total != sub.amount:
+            raise DomainError("The invoice total does not match the submitted amount.", "amount_mismatch")
+        return review(sub, user, status=S.PROCESSED, sales_invoice=doc, set_invoice=True)

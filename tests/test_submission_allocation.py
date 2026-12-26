@@ -487,3 +487,102 @@ class ConcurrencyTests(TransactionTestCase):
         [t.join() for t in threads]
         self.assertEqual((errors, sorted(got)), ([], list(range(1, 9))))
         self.assertEqual(InvoiceNumberRange.objects.get().next_no, 9)
+
+
+class AutoProcessTests(AllocBase):
+    """Admin clicks Process: the invoice is created, taxed per the configured default rate, posted, linked, with its document."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.ledger.models import Account
+
+        self.alloc(self.sam, 1551, 1600)
+        self.income = Account.objects.filter(organization=self.bakery, type="income", is_active=True).exclude(system_code="SALES_RETURNS").first()
+
+    def configure(self, rate="5", income=True):
+        from apps.taxes.models import TaxRate
+
+        if income:
+            self.bakery.default_income_account = self.income
+            self.bakery.save()
+        if rate is not None:
+            TaxRate.objects.create(organization=self.bakery, name=f"VAT {rate}", rate=rate, is_default=True)
+
+    def make(self, amount="105.00"):
+        r = self.submit(self.c_sam, amount=amount)
+        self.assertEqual(r.status_code, 201, r.content)
+        return r.data["id"]
+
+    def process(self, pk, client=None):
+        return (client or self.client).post(f"{URL}{pk}/process/", {}, format="json")
+
+    def counts(self):
+        return SalesInvoice.objects.count(), JournalTransaction.objects.count()
+
+    def test_process_posts_taxed_invoice_links_and_keeps_the_document(self):
+        self.configure("5")
+        pk = self.make("105.00")
+        r = self.process(pk)
+        self.assertEqual(r.status_code, 200, r.content)
+        inv = SalesInvoice.objects.get(pk=r.data["sales_invoice"])
+        self.assertEqual((inv.status, inv.total, inv.tax_total, inv.subtotal), ("posted", D("105.00"), D("5.00"), D("100.00")))
+        self.assertEqual((inv.number[:3], r.data["status"], r.data["sales_invoice_number"]), ("SI-", "processed", inv.number))
+        self.assertIn("1551", inv.narration)
+        self.assertEqual((self.balance("ACCOUNTS_RECEIVABLE"), self.balance("SALES"), self.balance("TAX_OUTPUT")), (D("105.00"), D("-100.00"), D("-5.00")))
+        self.assertTrue(self.trial_balance_ok())
+        detail = self.client.get(f"{API}/sales/invoices/{inv.id}/").data
+        self.assertEqual((detail["source_submission"]["id"], detail["source_submission"]["has_file"]), (pk, True))
+        f = self.client.get(f"{API}/sales/invoices/{inv.id}/submission-file/")
+        self.assertEqual((f.status_code, b"".join(f.streaming_content)), (200, PNG))
+        self.assertEqual(self.process(pk).data["code"], "already_processed")
+        self.assertEqual(SalesInvoice.objects.count(), 1)
+
+    def test_zero_rate_default_is_used_when_explicitly_configured(self):
+        self.configure("0")
+        inv = SalesInvoice.objects.get(pk=self.process(self.make("80.00")).data["sales_invoice"])
+        self.assertEqual((inv.total, inv.tax_total), (D("80.00"), D("0.00")))
+
+    def test_missing_ambiguous_or_unsplittable_tax_creates_nothing(self):
+        from apps.taxes.models import TaxRate
+
+        self.configure(None)
+        pk = self.make("105.00")
+        before = self.counts()
+        self.assertEqual(self.process(pk).data["code"], "tax_not_configured")
+        TaxRate.objects.create(organization=self.bakery, name="A", rate="5", is_default=True)
+        TaxRate.objects.create(organization=self.bakery, name="B", rate="10", is_default=True)
+        self.assertEqual(self.process(pk).data["code"], "tax_ambiguous")
+        TaxRate.objects.filter(name="B").delete()
+        TaxRate.objects.filter(name="A").update(rate="20")
+        # 0.03 at 20%: no net price reproduces the amount exactly
+        bad = self.make("0.03")
+        self.assertEqual(self.process(bad).data["code"], "tax_split_failed")
+        self.assertEqual(self.counts(), before)
+        self.assertEqual(InvoiceSubmission.objects.get(pk=pk).status, "pending")
+
+    def test_missing_income_account_creates_nothing(self):
+        self.configure("5", income=False)
+        pk = self.make()
+        before = self.counts()
+        self.assertEqual(self.process(pk).data["code"], "income_account_not_configured")
+        self.assertEqual(self.counts(), before)
+
+    def test_permissions_and_rejected(self):
+        self.configure("5")
+        pk = self.make()
+        self.assertEqual(self.process(pk, self.c_sam).status_code, 403)
+        self.client.post(f"{URL}{pk}/review/", {"status": "rejected", "feedback": "no"}, format="json")
+        self.assertEqual(self.process(pk).data["code"], "already_processed")
+        self.assertEqual(SalesInvoice.objects.count(), 0)
+
+    def test_failure_after_posting_rolls_everything_back(self):
+        from unittest import mock
+
+        self.configure("5")
+        pk = self.make()
+        before = self.counts()
+        with mock.patch("apps.submissions.services.review", side_effect=RuntimeError("boom")):
+            self.client.raise_request_exception = False
+            self.assertEqual(self.process(pk).status_code, 500)
+        self.assertEqual(self.counts(), before)
+        self.assertEqual(InvoiceSubmission.objects.get(pk=pk).status, "pending")

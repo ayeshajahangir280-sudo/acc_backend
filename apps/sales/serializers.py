@@ -42,9 +42,17 @@ class SalesInvoiceSerializer(SalesInvoiceListSerializer):
     branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
     idempotency_key = serializers.CharField(max_length=64, required=False, allow_null=True, write_only=True)
     billable_expenses = serializers.ListField(child=serializers.IntegerField(), required=False, write_only=True)
+    source_submission = serializers.SerializerMethodField()
+
+    def get_source_submission(self, obj):
+        """The sales submission this invoice was created from, and whether its document is available."""
+        from apps.submissions.models import InvoiceSubmission
+
+        sub = InvoiceSubmission.objects.filter(organization_id=obj.organization_id, sales_invoice=obj).first() if obj.pk else None
+        return None if sub is None else {"id": sub.id, "invoice_number": sub.invoice_number, "file_name": sub.file_name, "has_file": bool(sub.file)}
 
     class Meta(SalesInvoiceListSerializer.Meta):
-        fields = SalesInvoiceListSerializer.Meta.fields + ["items", "idempotency_key", "billable_expenses"]
+        fields = SalesInvoiceListSerializer.Meta.fields + ["items", "idempotency_key", "billable_expenses", "source_submission"]
         read_only_fields = ["number", "subtotal", "tax_total", "total", "status"]
 
     def validate(self, attrs):
