@@ -282,8 +282,12 @@ def refresh(pk, actor=None):
             inv.next_retry_at = None if inv.status == E.Status.REPORTED else timezone.now() + timedelta(minutes=15)
             inv.save()
             _event(inv, "fta" if inv.fta_status == E.Leg.OK else "delivery", inv.status, res.message or "Status updated", actor, **res.detail)
-        else:
+        elif "rejected" in (res.delivery_status, res.fta_status):
             _apply(inv, res, cfg, actor)
+        else:  # the status CHECK failed: the document is already with the ASP, so never re-send it or mark it failed
+            inv.next_retry_at = timezone.now() + timedelta(minutes=15)
+            inv.save(update_fields=["next_retry_at", "updated_at"])
+            _event(inv, "asp", inv.status, res.message, actor, code=res.code)
     return inv
 
 

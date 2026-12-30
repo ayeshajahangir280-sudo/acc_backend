@@ -1,6 +1,6 @@
 """ASP adapters. An adapter is the ONLY code that talks to an accredited service provider.
 
-No adapter ships with the software: each provider publishes its own API, and none has been verified or contracted yet.
+One adapter ships: Wafeq (wafeq.py). Each provider publishes its own API.
 Writing one means subclassing AspAdapter against that provider's documentation and registering it here. Until then the
 Centre queues, validates and tracks invoices but cannot transmit them, and says so (provider_not_available)."""
 from dataclasses import dataclass, field
@@ -53,3 +53,6 @@ def get_adapter(code):
         raise DomainError("No integration exists yet for this service provider. Transmission needs an accredited ASP adapter.",
                           "provider_not_available")
     return adapter
+
+
+from . import wafeq  # noqa: E402,F401  (registers the Wafeq adapter)
