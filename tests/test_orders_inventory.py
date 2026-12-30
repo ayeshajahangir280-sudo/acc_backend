@@ -14,9 +14,8 @@ class OrderStockTests(CostBase):
             body["kind"] = "order"
         return self.client.post(url, body, format="json")
 
-    def test_item_link_needs_costing_and_a_valid_item(self):
-        r = self.order(self.bread)
-        self.assertEqual(r.data["code"], "costing_disabled")
+    def test_item_link_needs_a_valid_item(self):
+        self.assertEqual(self.order(self.bread).status_code, 201)     # costing off: recorded, no stock effect
         self.ok(self.enable())
         self.ok(self.buy(self.bread, 20, 10))
         self.assertEqual(self.order(self.bread).status_code, 201)

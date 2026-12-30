@@ -168,8 +168,7 @@ def void_document(doc, user=None):
     elif doc.original_id:
         credits.lock_invoices(doc.organization, "receipt", [doc.original_id])
     void_journal(doc.journal, user)
-    if doc.items.filter(item__isnull=False).exists():
-        costing.reverse_document(doc.organization, user, doc, "sale" if doc.kind == "invoice" else "sales_return", doc.date)
+    costing.reverse_document(doc.organization, user, doc, "sale" if doc.kind == "invoice" else "sales_return", doc.date)
     doc.status = DocStatus.VOID
     doc.save(update_fields=["status", "updated_at"])
     doc.billed_expenses.update(billed_invoice=None)  # re-chargeable again

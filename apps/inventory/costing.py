@@ -179,16 +179,13 @@ MODES = {  # mode -> (stock direction +1 in / -1 out, movement type, cost basis)
 
 
 def validate_rows(org, rows):
-    """Item links on document lines need costing on and an active item of this organization."""
+    """Item links on document lines need an active item of this organization. Returns True when any line has one, i.e.
+    the document moves stock (and, only if costing is on, is also valued)."""
     linked = [r["item"] for r in rows if r.get("item") is not None]
-    if not linked:
-        return False
-    if not costing_on(org):
-        raise DomainError("Enable inventory costing before using items on invoice lines.", "costing_disabled")
     for it in linked:
         if it.organization_id != org.id or not it.is_active:
             raise DomainError("Item must be an active item of this organization.", "invalid_reference")
-    return True
+    return bool(linked)
 
 
 def _remaining(model, original, item, exclude):
@@ -199,18 +196,29 @@ def _remaining(model, original, item, exclude):
     return base["q"] - (done["q"] or Z), (base["v"] or Z) - (done["v"] or Z)
 
 
+def _never_moved(model, original, item):
+    lines = model.objects.filter(invoice=original, item=item)
+    return lines.exists() and not lines.filter(stock_value__isnull=False).exists()
+
+
 def apply_document(org, user, doc, objs, mode, date, original=None):
-    """Move and value stock for the saved line objects (those with an item). Returns the total value moved.
-    Sets stock_value on each line. Must run in the document's transaction, after the lines exist."""
+    """Move stock for the saved line objects (those with an item). With costing on, also value it: sets stock_value on
+    each line and returns the total value moved. With costing off only quantities change and 0 is returned, so the
+    journal is untouched. Must run in the document's transaction, after the lines exist."""
     sign, mtype, basis = MODES[mode]
     tracked = [o for o in objs if o.item_id]
     if not tracked:
         return Z
     lock(org, {o.item_id for o in tracked})
     loc = stock.default_location(org)
+    if not costing_on(org):
+        _apply_quantities(org, user, doc, tracked, sign, mtype, date, loc, original)
+        return Z
     total = Z
     for o in tracked:
         q = stock.qty(o.quantity)
+        if basis == "original" and original is not None and _never_moved(type(o), original, o.item):
+            continue                          # sold / bought before costing was on: there is no stock to bring back
         if basis == "average":
             value = None                      # valued_move uses the average cost
         elif basis == "net":
@@ -227,15 +235,45 @@ def apply_document(org, user, doc, objs, mode, date, original=None):
     return total
 
 
+def _moved_quantity(org, ref_type, ref_ids, item):
+    return StockMovement.objects.filter(organization=org, ref_type=ref_type, ref_id__in=ref_ids, item=item).aggregate(
+        s=Sum("quantity"))["s"] or Z
+
+
+def _apply_quantities(org, user, doc, lines, sign, mtype, date, loc, original):
+    for o in lines:
+        q = stock.qty(o.quantity)
+        if original is not None:                  # a return: only bring back what the original really moved
+            ref, returns = doc_ref(original), list(original.returns.values_list("id", flat=True))
+            if not StockMovement.objects.filter(organization=org, ref_type=ref, ref_id=original.id).exists():
+                continue
+            moved = abs(_moved_quantity(org, ref, [original.id], o.item))
+            if not moved:
+                raise DomainError(f"{o.item.sku} is not on the original invoice.", "item_not_on_original")
+            left = moved - abs(_moved_quantity(org, doc_ref(doc), returns, o.item))
+            if q > left:
+                raise DomainError(f"{o.item.sku}: returning {q} but only {left} remain on the original invoice.", "over_return_qty")
+        stock.move(org, user, o.item, loc, sign * q, mtype, date, doc_ref(doc), doc.id, doc.number)
+
+
 def doc_ref(doc):
     return f"{doc._meta.app_label}.{doc.kind}"
 
 
 def reverse_document(org, user, doc, mode, date):
-    """Undo apply_document for a voided document (each line at its recorded value)."""
+    """Undo apply_document for a voided document (each valued line at its recorded value)."""
     sign, mtype, _ = MODES[mode]
-    rows = list(doc.items.filter(item__isnull=False).select_related("item"))
+    rows = list(doc.items.filter(stock_value__isnull=False).select_related("item"))  # only lines that really moved stock
     if not rows:
+        # Quantity-only document. If costing was enabled since, the opening valuation has already counted these
+        # quantities, so they are left alone.
+        if not costing_on(org):
+            moves = list(StockMovement.objects.filter(organization=org, ref_type=doc_ref(doc), ref_id=doc.id)
+                         .select_related("item", "location").order_by("id"))
+            if moves:
+                lock(org, {m.item_id for m in moves})
+                for m in moves:
+                    stock.move(org, user, m.item, m.location, -m.quantity, mtype, doc.date, m.ref_type, m.ref_id, f"Void {doc.number}")
         return
     lock(org, {r.item_id for r in rows})
     loc = stock.default_location(org)

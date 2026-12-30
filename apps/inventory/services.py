@@ -2,6 +2,8 @@
 
 Costing/valuation is intentionally absent until the costing method is confirmed (see docs).
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal
 
 from django.db import transaction
@@ -44,6 +46,26 @@ def _check_same_org(org, *objs):
             raise DomainError("Item or location does not belong to this organization.", "invalid_reference")
 
 
+_deferred = ContextVar("deferred_stock_check", default=None)
+
+
+@contextmanager
+def deferred_stock_check():
+    """Check "stock never negative" once at the end instead of after every movement. For correct-and-repost, which takes
+    the old quantities out before putting the new ones in. Must run inside a transaction so a failure rolls back."""
+    touched = {}
+    token = _deferred.set(touched)
+    try:
+        yield
+    finally:
+        _deferred.reset(token)
+    for org, item, location in touched.values():
+        left = on_hand(org, item, location)
+        if left < 0:
+            raise DomainError(f"Insufficient stock of {item.sku} ({item.name}) at {location.name}: this would leave {left}.",
+                              "insufficient_stock")
+
+
 def move(org, user, item, location, quantity, mtype, date, ref_type="", ref_id=None, note="", valued=False):
     """Append one movement. A negative quantity is rejected if it would drive on-hand below zero."""
     quantity = qty(quantity)
@@ -57,7 +79,10 @@ def move(org, user, item, location, quantity, mtype, date, ref_type="", ref_id=N
             raise DomainError("Stock changes must go through the costing engine while inventory costing is enabled.", "costing_required")
     if quantity == 0:
         raise DomainError("Quantity must not be zero.", "invalid_quantity")
-    if quantity < 0 and on_hand(org, item, location) + quantity < 0:
+    touched = None if valued else _deferred.get()
+    if quantity < 0 and touched is not None:
+        touched[(item.id, location.id)] = (org, item, location)
+    elif quantity < 0 and on_hand(org, item, location) + quantity < 0:
         raise DomainError(
             f"Insufficient stock of {item.sku} at {location.name}: on hand {on_hand(org, item, location)}, needed {-quantity}.",
             "insufficient_stock")

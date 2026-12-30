@@ -62,10 +62,10 @@ class CostBase(AccountingTestCase):
 
 
 class EnableTests(CostBase):
-    def test_items_on_lines_rejected_until_enabled(self):
-        r = self.buy(self.flour, 1, 10)
-        self.assertEqual(r.data["code"], "costing_disabled")
+    def test_item_lines_move_quantities_but_are_not_valued_until_enabled(self):
+        self.ok(self.buy(self.flour, 1, 10))
         self.assertEqual(self.client.get(COST).data["enabled"], False)
+        self.assertEqual(self.counts()[1:], (1, 0))
 
     def test_enable_values_existing_stock_and_posts_opening_entry(self):
         loc = Location.objects.create(organization=self.bakery, name="W")

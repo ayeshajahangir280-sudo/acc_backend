@@ -78,8 +78,11 @@ class CorrectableMixin:
             if not reason:
                 raise DomainError("Say why you are correcting this document.", "reason_required")
             self.correction_blocker(doc)
-            self.void_original(doc)
-            new, created = self.perform_replacement(data, doc)
+            from apps.inventory.services import deferred_stock_check
+
+            with deferred_stock_check():
+                self.void_original(doc)
+                new, created = self.perform_replacement(data, doc)
             if not created:
                 raise DomainError("This request key was already used. Reload and try again.", "key_reused")
             if new.status != "posted":

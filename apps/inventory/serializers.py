@@ -1,5 +1,10 @@
+from django.db import transaction
+from django.db.models import Min, Sum
 from rest_framework import serializers
 
+from apps.core.models import next_number
+
+from . import services
 from .models import Item, Location, ProductionInput, ProductionOrder, StockMovement
 
 
@@ -10,12 +15,33 @@ def check_org(org, **objs):
 
 
 class ItemSerializer(serializers.ModelSerializer):
+    # Left empty, the item ID is generated: RM-000001 for raw materials, FG-000001 for finished goods.
+    sku = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    # Opening stock is not a column on the item: it is recorded as an "opening" movement in the stock ledger.
+    opening_quantity = serializers.DecimalField(max_digits=18, decimal_places=4, required=False, allow_null=True, min_value=0, write_only=True)
+    opening_date = serializers.DateField(required=False, allow_null=True, write_only=True)
+    unit_cost = serializers.DecimalField(max_digits=18, decimal_places=4, required=False, allow_null=True, min_value=0, write_only=True)
+
     class Meta:
         model = Item
-        fields = ["id", "sku", "name", "kind", "unit", "is_active"]
+        fields = ["id", "sku", "name", "kind", "unit", "is_active", "opening_quantity", "opening_date", "unit_cost"]
         validators = []
 
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        opening = obj.movements.filter(type=StockMovement.Type.OPENING).aggregate(q=Sum("quantity"), d=Min("date"))
+        data["opening_quantity"] = None if opening["q"] is None else f"{opening['q']:.4f}"
+        data["opening_date"] = None if opening["d"] is None else opening["d"].isoformat()
+        return data
+
+    def validate(self, a):
+        if a.get("opening_quantity") and not a.get("opening_date"):
+            raise serializers.ValidationError({"opening_date": "Enter the date the opening stock is as on."})
+        return a
+
     def validate_sku(self, v):
+        if not v:
+            return v
         qs = Item.objects.filter(organization=self.context["organization"], sku=v)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
@@ -28,8 +54,39 @@ class ItemSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Kind cannot change once the item has stock movements.")
         return v
 
+    def _next_sku(self, org, kind):
+        key, prefix = (("inventory.raw_material", "RM") if kind == Item.Kind.RAW_MATERIAL else ("inventory.finished_good", "FG"))
+        sku = next_number(org, key, prefix)
+        while Item.objects.filter(organization=org, sku=sku).exists():  # someone typed this code by hand earlier
+            sku = next_number(org, key, prefix)
+        return sku
+
+    def _record_opening(self, item, quantity, date, unit_cost):
+        if not quantity:
+            return
+        if item.movements.filter(type=StockMovement.Type.OPENING).exists():
+            raise serializers.ValidationError({"opening_quantity": "Opening stock is already recorded for this item."})
+        org = self.context["organization"]
+        services.adjust_stock(org, self.context["request"].user, item=item, location=services.default_location(org),
+                              quantity=quantity, date=date, mtype=StockMovement.Type.OPENING, unit_cost=unit_cost)
+
+    @transaction.atomic
     def create(self, data):
-        return Item.objects.create(organization=self.context["organization"], **data)
+        org = self.context["organization"]
+        opening = [data.pop(k, None) for k in ("opening_quantity", "opening_date", "unit_cost")]
+        data["sku"] = data.get("sku") or self._next_sku(org, data["kind"])
+        item = Item.objects.create(organization=org, **data)
+        self._record_opening(item, *opening)
+        return item
+
+    @transaction.atomic
+    def update(self, item, data):
+        opening = [data.pop(k, None) for k in ("opening_quantity", "opening_date", "unit_cost")]
+        if not data.get("sku"):
+            data.pop("sku", None)
+        item = super().update(item, data)
+        self._record_opening(item, *opening)
+        return item
 
 
 class LocationSerializer(serializers.ModelSerializer):

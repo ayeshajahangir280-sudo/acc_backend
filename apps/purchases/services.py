@@ -159,6 +159,8 @@ def approve_document(doc, user, membership):
     approvals.check_can_decide(membership, doc)
     approvals.check_self_approval(membership, user, doc)
     objs = list(doc.items.select_related("item"))
+    from apps.inventory import costing
+
     tracked = any(o.item_id for o in objs)
     _post_document(doc.organization, user, doc, objs, tracked)  # period lock, branch rules and costing apply now
     approvals.mark_approved(doc, user)
@@ -193,10 +195,9 @@ def void_document(doc, user=None):
     elif doc.original_id:
         credits.lock_invoices(doc.organization, "payment", [doc.original_id])
     void_journal(doc.journal, user)
-    if doc.items.filter(item__isnull=False).exists():
-        from apps.inventory import costing
+    from apps.inventory import costing
 
-        costing.reverse_document(doc.organization, user, doc, "purchase" if doc.kind == "invoice" else "purchase_return", doc.date)
+    costing.reverse_document(doc.organization, user, doc, "purchase" if doc.kind == "invoice" else "purchase_return", doc.date)
     doc.status = DocStatus.VOID
     doc.save(update_fields=["status", "updated_at"])
     if doc.original_id:
