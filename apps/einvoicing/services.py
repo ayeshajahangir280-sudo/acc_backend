@@ -40,6 +40,7 @@ def _event(inv, leg, status, message="", actor=None, **detail):
 
 
 # --- settings and onboarding ----------------------------------------------------------------------------------------
+@transaction.atomic
 def save_settings(org, user, data, credentials=None):
     cfg = EInvoiceSettings.objects.select_for_update().get(pk=get_settings(org).pk)
     before = {f: getattr(cfg, f) for f in PROFILE_FIELDS + KEY_FIELDS + ["max_attempts"]}
