@@ -247,7 +247,7 @@ def _apply(inv, res, cfg, actor):
     elif res.asp_status == "rejected" or res.delivery_status == "rejected" or res.fta_status == "rejected":
         inv.status = E.Status.REJECTED
         inv.asp_status = E.Leg.REJECTED if res.asp_status == "rejected" else _leg(res.asp_status, inv.asp_status)
-        inv.delivery_status = E.Leg.REJECTED if res.delivery_status == "rejected" else inv.delivery_status
+        inv.delivery_status = _leg(res.delivery_status, inv.delivery_status)  # it can be delivered and still rejected by FTA
         inv.fta_status = E.Leg.REJECTED if res.fta_status == "rejected" else inv.fta_status
         inv.error_code, inv.error_message, inv.next_retry_at = res.code[:60], res.message[:500], None
     elif res.retryable and inv.attempts < cfg.max_attempts:
