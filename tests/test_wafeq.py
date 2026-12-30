@@ -42,6 +42,16 @@ class PayloadTests(SimpleTestCase):
     def test_tin_routes_by_peppol_id(self):
         self.assertEqual(wafeq.payload(AED, doc(tax_number="1999200000"))["customer"]["id"], "0235:1999200000")
 
+    def test_due_date_is_always_sent(self):
+        d = doc()
+        self.assertEqual(wafeq.payload(AED, d)["due_date"], "2026-02-10")
+        d.due_date = None
+        self.assertEqual(wafeq.payload(AED, d)["due_date"], "2026-01-10")
+
+    def test_error_names_the_field(self):
+        self.assertEqual(wafeq._errors({"detail": [{"loc": ["body", "due_date"], "msg": "Field required"}]}),
+                         "due_date: Field required")
+
     def test_credit_note(self):
         self.assertEqual(wafeq.payload(AED, doc("return"), NS(external_id="inv_1"))["previous_document_id"], "inv_1")
         self.assertEqual(wafeq.payload(AED, doc("return"))["previous_invoice_number"], "SI-000001")
@@ -70,6 +80,7 @@ class SafetyTests(SimpleTestCase):
     def test_exchange_only_validates(self):
         with mock.patch.object(wafeq, "_http", side_effect=[(200, [GRANT]), (200, {"valid": True, "route": "delivery"})]) as http:
             self.assertTrue(A.test_exchange(cfg(), KEY).ok)
+        self.assertIn(b'"due_date"', http.call_args_list[-1].args[3])
         self.assertTrue(http.call_args_list[-1].args[1].endswith("/invoices/validate"))
 
 

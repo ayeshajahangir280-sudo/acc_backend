@@ -104,9 +104,17 @@ def payload(einvoice, doc, original=None):
                         previous_invoice_issue_date=doc.original.date.isoformat())
     else:
         body["invoice_number"] = doc.number
-        if doc.due_date:
-            body["due_date"] = doc.due_date.isoformat()
+        body["due_date"] = (doc.due_date or doc.date).isoformat()  # required by Wafeq; no due date means due on issue
     return body
+
+
+def _field_error(e):
+    """"due_date: Field required", so the message says which field is wrong."""
+    if not isinstance(e, dict):
+        return str(e)
+    where = ".".join(str(p) for p in e.get("loc") or [] if p != "body")
+    message = str(e.get("msg", e))
+    return f"{where}: {message}" if where else message
 
 
 def _errors(data):
@@ -119,7 +127,7 @@ def _errors(data):
         v = data.get(key)
         if v and not parts:
             if isinstance(v, list):
-                parts = [str(e.get("msg", e)) if isinstance(e, dict) else str(e) for e in v]
+                parts = [_field_error(e) for e in v]
             else:
                 parts = [str(v.get("message") or v.get("code") or v) if isinstance(v, dict) else str(v)]
     return "; ".join(parts)[:500]
@@ -166,7 +174,8 @@ class WafeqAdapter(providers.AspAdapter):
             return providers.Result(False, exc.message, exc.code)
         if cfg.environment != "sandbox":
             return providers.Result(True, "Live connection checked. No test document was sent.")
-        body = {"invoice_number": "CONNECTION-TEST", "issue_date": date.today().isoformat(), "currency": "AED",
+        today = date.today().isoformat()
+        body = {"invoice_number": "CONNECTION-TEST", "issue_date": today, "due_date": today, "currency": "AED",
                 "customer": {"id": "0235:" + TEST_BUYER_TIN, "name": "Test Buyer LLC", "vat_number": TEST_BUYER_TIN + "00003",
                              "address": {"street": "1 Sheikh Zayed Road", "city": "Dubai", "country": "AE", "country_subentity": "DXB"}},
                 "line_items": [{"description": "Connection test", "quantity": 1, "unit_price": 100, "tax_category": "S", "tax_percent": 5}]}
