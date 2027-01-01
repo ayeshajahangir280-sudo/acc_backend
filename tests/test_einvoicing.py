@@ -309,7 +309,7 @@ class SubscriptionExpiryTests(Base):
 
         self.root = User.objects.create_superuser("root", "root@example.com", "pw-root-12345")
         Plan.objects.update(pricing_status="confirmed")
-        r = self.as_user(self.root, self.bakery).post(f"{API}/platform/subscriptions/{self.bakery.id}/assign/", {"plan": "starter"}, format="json")
+        r = self.as_user(self.root, self.bakery).post(f"{API}/platform/subscriptions/{self.bakery.id}/assign/", {"plan": "starter", "einvoicing": True}, format="json")
         self.assertEqual(r.status_code, 201, r.content)
         self.Subscription = Subscription
 

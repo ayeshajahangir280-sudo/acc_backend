@@ -58,6 +58,9 @@ def settings_state(org):
             "spec": {"verified": xmlbuild.SPEC_VERIFIED, "customization_id": xmlbuild.CUSTOMIZATION_ID, "profile_id": xmlbuild.PROFILE_ID}}
 
 
+SETTINGS_ACTIONS = ("save", "stage", "run-tests", "activate", "deactivate")
+
+
 def settings_action(org, user, op, data):
     """One onboarding action, shared by the organization's own endpoint and the platform administrator's."""
     if op == "save":

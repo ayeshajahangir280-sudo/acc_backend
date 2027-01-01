@@ -135,17 +135,22 @@ class OrganizationAdminViewSet(viewsets.ViewSet):
         audit.log(request, "organization_rejected", target_type="organization", target_id=org.id, target_label=org.name, reason=org.approval_note)
         return Response(org_row(_fresh(org)))
 
-    @action(detail=True, methods=["get", "post"], url_path=r"einvoicing(?:/(?P<op>save|stage|run-tests|activate|deactivate))?")
-    def einvoicing(self, request, pk=None, op=None):
+    @action(detail=True, methods=["get"])
+    def einvoicing(self, request, pk=None):
         """E-invoicing registration is carried out by the platform team, from the details the business gave when it signed up."""
-        from apps.einvoicing.views import settings_action, settings_state
+        from apps.einvoicing.views import settings_state
 
-        org = _org(pk)
-        if (request.method == "POST") != bool(op):
+        return Response(settings_state(_org(pk)))
+
+    @action(detail=True, methods=["post"], url_path=r"einvoicing/(?P<op>[^/.]+)")
+    def einvoicing_step(self, request, pk=None, op=None):
+        from apps.einvoicing.views import SETTINGS_ACTIONS, settings_action, settings_state
+
+        if op not in SETTINGS_ACTIONS:
             raise DomainError("Unknown e-invoicing action.", "invalid_action")
-        if op:
-            settings_action(org, request.user, op, request.data)
-            audit.log(request, "einvoicing_" + op.replace("-", "_"), target_type="organization", target_id=org.id, target_label=org.name)
+        org = _org(pk)
+        settings_action(org, request.user, op, request.data)
+        audit.log(request, "einvoicing_" + op.replace("-", "_"), target_type="organization", target_id=org.id, target_label=org.name)
         return Response(settings_state(org))
 
     @action(detail=True, methods=["get", "post"])
