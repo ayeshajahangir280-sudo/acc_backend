@@ -97,7 +97,7 @@ def _assign_plan(org, actor, plan, billing_period="monthly"):
 # ---- registration -----------------------------------------------------------------------------------------------------------------
 @transaction.atomic
 def register(*, full_name, username, email, password, organization_name, plan="", billing_period="monthly"):
-    """Public sign-up. The account AND its organization wait for an administrator: no access until approved."""
+    """Public sign-up. The account can sign in at once; a self-registered organization opens when its package is paid."""
     from apps.organizations.services import create_organization
     from apps.subscriptions.models import Plan
 
@@ -111,9 +111,12 @@ def register(*, full_name, username, email, password, organization_name, plan=""
         raise DomainError("Unknown plan.", "plan_not_found")
     if billing_period not in ("monthly", "annual"):
         raise DomainError("Billing period must be monthly or annual.", "invalid_period")
-    user = _new_user(username=username, email=email, password=password, full_name=full_name, approval=AccountApproval.Status.PENDING)
+    user = _new_user(username=username, email=email, password=password, full_name=full_name)
     org = create_organization(user, name=name, base_currency="AED")
-    Organization.objects.filter(pk=org.pk).update(approval_status="pending", requested_plan=plan, requested_billing_period=billing_period, self_registered=True)
+    Organization.objects.filter(pk=org.pk).update(requested_plan=plan, requested_billing_period=billing_period, self_registered=True)
+    from apps.subscriptions.packages import sync
+
+    sync(org.pk)
     return user, org
 
 

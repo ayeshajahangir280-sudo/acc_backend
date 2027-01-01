@@ -7,9 +7,15 @@ from .models import Branch, BranchAccess, FiscalYearClose, Membership, Organizat
 class OrganizationSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
     activation_pending = serializers.SerializerMethodField()
+    plan_hidden = serializers.SerializerMethodField()
+
+    def get_plan_hidden(self, obj):
+        from apps.subscriptions import access
+
+        return access.hidden(obj)
 
     def get_activation_pending(self, obj):
-        """Approved, but a registered organization has no subscription yet (no payment recorded and no trial authorised)."""
+        """A registered organization that has not paid for a package yet."""
         if not obj.self_registered:
             return False
         from apps.subscriptions.models import Subscription
@@ -19,8 +25,9 @@ class OrganizationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Organization
         fields = ["id", "name", "legal_name", "base_currency", "fiscal_year_start_month", "books_locked_through", "is_active", "role",
-                  "expense_approval_required", "bill_approval_required", "approval_min_amount", "default_income_account", "approval_status", "approval_note", "activation_pending"]
-        read_only_fields = ["is_active", "approval_status", "approval_note", "activation_pending"]
+                  "expense_approval_required", "bill_approval_required", "approval_min_amount", "default_income_account", "approval_status", "approval_note", "activation_pending",
+                  "plan_hidden", "requested_plan", "requested_billing_period"]
+        read_only_fields = ["is_active", "approval_status", "approval_note", "activation_pending", "requested_plan", "requested_billing_period"]
 
     def _mine(self, obj):
         user = self.context["request"].user

@@ -111,3 +111,45 @@ class SubscriptionPayment(OrgOwned):
     class Meta:
         ordering = ["-paid_on", "-id"]
         constraints = [models.UniqueConstraint(fields=["organization", "reference"], condition=~Q(reference=""), name="uniq_payment_reference")]
+
+
+class UserPackage(TimeStamped):
+    """Which user has which package, readable straight from the database (table user_packages).
+    A copy kept up to date by apps.subscriptions.packages; access is decided by Subscription, never by this table."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="packages")
+    username = models.CharField(max_length=150)
+    email = models.CharField(max_length=254, blank=True)
+    organization = models.ForeignKey("organizations.Organization", on_delete=models.CASCADE, related_name="+")
+    organization_name = models.CharField(max_length=200)
+    role = models.CharField(max_length=20)
+    package = models.CharField(max_length=60)
+    billing_period = models.CharField(max_length=8, blank=True)
+    status = models.CharField(max_length=20)  # awaiting_payment, active, grace, expired, suspended, cancelled
+    valid_until = models.DateField(null=True, blank=True)
+
+    class Meta:
+        db_table = "user_packages"
+        ordering = ["username", "organization_name"]
+        constraints = [models.UniqueConstraint(fields=["user", "organization"], name="uniq_user_package")]
+
+
+def _sync_subscription(sender, instance, **kwargs):
+    from .packages import sync
+
+    sync(instance.organization_id)
+
+
+def _sync_membership(sender, instance, **kwargs):
+    from .packages import sync
+
+    sync(instance.organization_id)
+
+
+def _drop_membership(sender, instance, **kwargs):
+    UserPackage.objects.filter(user_id=instance.user_id, organization_id=instance.organization_id).delete()
+
+
+models.signals.post_save.connect(_sync_subscription, sender=Subscription, dispatch_uid="package_subscription")
+models.signals.post_save.connect(_sync_membership, sender="organizations.Membership", dispatch_uid="package_member")
+models.signals.post_delete.connect(_drop_membership, sender="organizations.Membership", dispatch_uid="package_member_removed")

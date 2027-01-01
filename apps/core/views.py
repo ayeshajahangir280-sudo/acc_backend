@@ -77,7 +77,7 @@ class LoginView(APIView):
 
 
 class RegisterView(APIView):
-    """Public sign-up. Creates a PENDING account and organization; nothing is usable until a platform administrator approves."""
+    """Public sign-up. No approval step: the account can sign in straight away and then pays for its package."""
 
     permission_classes = [AllowAny]
     authentication_classes = []
@@ -91,8 +91,8 @@ class RegisterView(APIView):
         user, org = services.register(full_name=d.get("full_name", ""), username=d.get("username", ""), email=d.get("email", ""),
                                       password=d.get("password", ""), organization_name=d.get("organization_name", ""), plan=d.get("plan", ""),
                                       billing_period=d.get("billing_period", "monthly"))
-        return Response({"detail": "Registration received. An administrator will review it; you can sign in once it is approved.",
-                         "code": "registration_pending"}, status=201)
+        token, _ = Token.objects.get_or_create(user=user)
+        return Response({"detail": "Registration complete.", "code": "registered", "token": token.key, "organization": org.pk}, status=201)
 
 
 class LogoutView(APIView):

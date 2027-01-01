@@ -42,6 +42,18 @@ class Base(AccountingTestCase):
     def register(self, **kw):
         return APIClient().post(f"{API}/auth/register/", {**REG, **kw}, format="json")
 
+    def register_pending(self, **kw):
+        """A registration left over from when an administrator had to approve it (the approval endpoints still handle those)."""
+        r = self.register(**kw)
+        self.assertEqual(r.status_code, 201, r.content)
+        user = User.objects.get(username=kw.get("username", REG["username"]))
+        AccountApproval.objects.create(user=user, status="pending")
+        Organization.objects.filter(memberships__user=user).update(approval_status="pending")
+        from rest_framework.authtoken.models import Token
+
+        Token.objects.filter(user=user).delete()
+        return r
+
     PAID = {"plan": "starter", "payment": {"amount": "29.00", "paid_on": str(date.today()), "method": "Bank transfer", "reference": "TRX-1"}}
 
     def approve(self, org, **body):
@@ -53,9 +65,20 @@ class Base(AccountingTestCase):
 
 
 class RegistrationAndApprovalTests(Base):
-    def test_registration_is_pending_and_cannot_sign_in_or_use_the_api(self):
+    def test_registration_signs_in_at_once_and_needs_no_administrator(self):
         r = self.register()
         self.assertEqual(r.status_code, 201, r.content)
+        self.assertTrue(r.data["token"])
+        self.assertEqual(self.login("newbaker", "very-secret-123").status_code, 200)
+        org = Organization.objects.get(name="New Bakery LLC")
+        self.assertEqual(org.approval_status, "approved")
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Token {r.data['token']}", HTTP_X_ORGANIZATION_ID=str(org.id))
+        self.assertEqual(c.get(f"{API}/auth/me/").status_code, 200)
+        self.assertEqual(c.get(f"{API}/sales/invoices/").data["code"], "subscription_required")  # until the package is paid
+
+    def test_a_legacy_pending_account_cannot_sign_in_or_use_the_api(self):
+        self.register_pending()
         org = Organization.objects.get(name="New Bakery LLC")
         user = User.objects.get(username="newbaker")
         self.assertEqual((org.approval_status, user.approval.status), ("pending", "pending"))
@@ -71,7 +94,7 @@ class RegistrationAndApprovalTests(Base):
         self.assertEqual(c.get(f"{API}/sales/invoices/").status_code, 401)
 
     def test_approving_the_organization_opens_it_and_the_applicant(self):
-        self.register()
+        self.register_pending()
         org = Organization.objects.get(name="New Bakery LLC")
         r = self.approve(org)
         self.assertEqual((r.status_code, r.data["approval_status"]), (200, "approved"), r.content)
@@ -80,7 +103,7 @@ class RegistrationAndApprovalTests(Base):
         self.assertEqual(c.get(f"{API}/sales/invoices/").status_code, 200)
 
     def test_user_approved_but_organization_pending_cannot_use_organization_data(self):
-        self.register()
+        self.register_pending()
         user, org = User.objects.get(username="newbaker"), Organization.objects.get(name="New Bakery LLC")
         self.admin_client.post(f"{API}/platform/users/{user.id}/approve/", {}, format="json")
         self.assertEqual(self.login("newbaker", "very-secret-123").status_code, 200)
@@ -92,7 +115,7 @@ class RegistrationAndApprovalTests(Base):
         self.assertEqual(c.patch(f"{API}/organizations/{org.id}/", {"name": "X"}, format="json").status_code, 403)
 
     def test_rejection_needs_a_reason_and_blocks_sign_in(self):
-        self.register()
+        self.register_pending()
         user, org = User.objects.get(username="newbaker"), Organization.objects.get(name="New Bakery LLC")
         self.assertEqual(self.admin_client.post(f"{API}/platform/organizations/{org.id}/reject/", {}, format="json").data["code"], "reason_required")
         self.assertEqual(self.admin_client.post(f"{API}/platform/organizations/{org.id}/reject/", {"reason": "Not a UAE business"}, format="json").status_code, 200)
@@ -102,7 +125,7 @@ class RegistrationAndApprovalTests(Base):
         self.assertEqual((org.approval_status, org.approval_note), ("rejected", "Not a UAE business"))
 
     def test_approval_with_a_proposed_plan_is_refused_and_changes_nothing(self):
-        self.register()
+        self.register_pending()
         org = Organization.objects.get(name="New Bakery LLC")
         body = {"plan": "business", "payment": {"amount": "59.00", "paid_on": str(date.today()), "reference": "B-1"}}
         r = self.admin_client.post(f"{API}/platform/organizations/{org.id}/approve/", body, format="json")
@@ -175,7 +198,7 @@ class AdministratorTests(Base):
         self.assertFalse(second.is_superuser)
         self.assertTrue(access.is_platform_admin(second))
         c2 = self.client_for(second)
-        self.register()
+        self.register_pending()
         org = Organization.objects.get(name="New Bakery LLC")
         Plan.objects.update(pricing_status="confirmed")
         self.assertEqual(c2.post(f"{API}/platform/organizations/{org.id}/approve/", self.PAID, format="json").status_code, 200)
@@ -253,7 +276,7 @@ class RegistrationPlanTests(Base):
         self.assertEqual(self.register(plan="").data["code"], "plan_required")
         self.assertEqual(self.register(plan="gold").data["code"], "plan_not_found")
         self.assertEqual(self.register(billing_period="weekly").data["code"], "invalid_period")
-        self.assertEqual(self.register(plan="premium", billing_period="annual").status_code, 201)
+        self.assertEqual(self.register_pending(plan="premium", billing_period="annual").status_code, 201)
         row = next(o for o in self.admin_client.get(f"{API}/platform/organizations/?status=pending").data if o["name"] == "New Bakery LLC")
         self.assertEqual((row["requested_plan_name"], row["requested_plan_price"], row["requested_billing_period"], row["self_registered"]),
                          ("Premium", "990.00", "annual", True))
@@ -264,7 +287,7 @@ class ActivationGateTests(Base):
     def setUp(self):
         super().setUp()
         Plan.objects.update(pricing_status="confirmed")
-        self.register()
+        self.register_pending()
         self.org = Organization.objects.get(name="New Bakery LLC")
         self.owner = User.objects.get(username="newbaker")
 
@@ -408,7 +431,7 @@ class AdminSecurityAndAuditTests(Base):
         self.admin_client.post(f"{API}/platform/subscriptions/{org_id}/set-status/", {"status": "suspended", "note": "chargeback"}, format="json")
         self.admin_client.patch(f"{API}/plans/{Plan.objects.get(code='starter').id}/", {"monthly_price": "30.00"}, format="json")
         self.admin_client.post(f"{API}/platform/admins/", {"email": "adm2@example.com"}, format="json")
-        self.register()
+        self.register_pending()
         reg = Organization.objects.get(name="New Bakery LLC")
         self.admin_client.post(f"{API}/platform/organizations/{reg.id}/reject/", {"reason": "not eligible"}, format="json")
         log = {e["action"]: e for e in self.admin_client.get(f"{API}/platform/audit/").data}
@@ -424,7 +447,7 @@ class AdminSecurityAndAuditTests(Base):
 
     def test_approval_payment_and_user_creation_are_audited(self):
         Plan.objects.update(pricing_status="confirmed")
-        self.register()
+        self.register_pending()
         org = Organization.objects.get(name="New Bakery LLC")
         self.approve(org)
         self.admin_client.post(f"{API}/platform/users/", {"email": "u@example.com", "full_name": "U Ser"}, format="json")
