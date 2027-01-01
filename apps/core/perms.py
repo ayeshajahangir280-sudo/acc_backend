@@ -46,7 +46,7 @@ MODULES = [
     ("inventory", "Inventory & van loading", "Finance", [VIEW, CREATE, EDIT, VOID, MANAGE]),
     ("ledger", "Ledger & vouchers", "Finance", [VIEW, CREATE, EDIT, VOID, MANAGE]),
     ("reports", "Reports", "Finance", [VIEW, EXPORT]),
-    ("einvoicing", "E-invoicing centre", "Finance", [VIEW, CREATE, EDIT, MANAGE]),
+    ("einvoicing", "E-invoicing", "Finance", [VIEW, CREATE, EDIT, MANAGE]),
     ("chart_of_accounts", "Chart of accounts", "Setup", [VIEW, CREATE, EDIT]),
     ("contacts", "Customers & suppliers", "Setup", [VIEW, CREATE, EDIT, EXPORT]),
     ("settings", "Organization settings", "Setup", [VIEW, CREATE, EDIT, MANAGE]),

@@ -44,6 +44,7 @@ class Organization(TimeStamped):
     # True for an organization created through public registration. Such an organization is never unrestricted: it needs a subscription
     # (paid, or an explicitly authorised trial) before it has accounting access. Existing organizations keep False (full access).
     self_registered = models.BooleanField(default=False)
+    requested_einvoicing = models.BooleanField(default=False)  # the e-invoicing add-on was chosen at registration
 
     def __str__(self):
         return self.name

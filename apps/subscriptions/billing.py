@@ -22,7 +22,7 @@ from apps.core.errors import DomainError
 from apps.organizations.models import Organization
 
 from . import access, services
-from .models import Plan, Subscription, SubscriptionPayment
+from .models import EINVOICE_QUOTA, EINVOICING_PLAN, Plan, Subscription, SubscriptionPayment
 
 log = logging.getLogger(__name__)
 API = "https://api.stripe.com/v1"
@@ -59,7 +59,7 @@ def payable(org):
     return sub.is_trial or access.effective_status(sub) in ("expired", "cancelled")
 
 
-def checkout(org, user, *, plan, billing_period, base_url):
+def checkout(org, user, *, plan, billing_period, base_url, einvoicing=False):
     """Returns the address of Stripe's payment page for this package."""
     if not payable(org):
         raise DomainError("This organization already has an active package.", "already_subscribed")
@@ -68,24 +68,37 @@ def checkout(org, user, *, plan, billing_period, base_url):
         raise DomainError("Choose a package.", "plan_not_found")
     if billing_period not in ("monthly", "annual"):
         raise DomainError("Billing period must be monthly or annual.", "invalid_period")
-    if settings.STRIPE_SECRET_KEY.startswith(("sk_live_", "rk_live_")) and chosen.pricing_status != Plan.Pricing.CONFIRMED:
-        raise DomainError(f"The price of the {chosen.name} package has not been confirmed yet, so it cannot be charged.", "plan_not_confirmed")
+    items = [(chosen, f"{chosen.name} package")]
+    addon = bool(einvoicing) and chosen.code != EINVOICING_PLAN
+    if addon:
+        extra = Plan.objects.filter(code=EINVOICING_PLAN, is_active=True).first()
+        if extra is None:
+            raise DomainError("E-invoicing is not available right now.", "plan_not_found")
+        items.append((extra, "E-Invoicing add-on"))
+    if settings.STRIPE_SECRET_KEY.startswith(("sk_live_", "rk_live_")):
+        for item, _ in items:
+            if item.pricing_status != Plan.Pricing.CONFIRMED:
+                raise DomainError(f"The price of the {item.name} package has not been confirmed yet, so it cannot be charged.", "plan_not_confirmed")
     if not base_url:
         raise DomainError("Online payment is not set up yet (the web app address is missing).", "payments_not_configured")
-    price = chosen.annual_price if billing_period == "annual" else chosen.monthly_price
-    meta = {"organization": str(org.pk), "plan": chosen.code, "billing_period": billing_period, "user": str(user.pk)}
+    meta = {"organization": str(org.pk), "plan": chosen.code, "billing_period": billing_period, "user": str(user.pk),
+            "einvoicing": "1" if addon else "0"}
     params = {
         "mode": "subscription",
         "client_reference_id": str(org.pk),
         "success_url": f"{base_url}/?session_id={{CHECKOUT_SESSION_ID}}",
         "cancel_url": f"{base_url}/?payment=cancelled",
-        "line_items[0][quantity]": 1,
-        "line_items[0][price_data][currency]": chosen.currency.lower(),
-        "line_items[0][price_data][unit_amount]": int(price * 100),
-        "line_items[0][price_data][recurring][interval]": "year" if billing_period == "annual" else "month",
-        "line_items[0][price_data][product_data][name]": f"{chosen.name} package",
         **{f"metadata[{k}]": v for k, v in meta.items()},
     }
+    for n, (item, label) in enumerate(items):  # one line per package, so Stripe's page shows each price and the total
+        price = item.annual_price if billing_period == "annual" else item.monthly_price
+        params.update({
+            f"line_items[{n}][quantity]": 1,
+            f"line_items[{n}][price_data][currency]": item.currency.lower(),
+            f"line_items[{n}][price_data][unit_amount]": int(price * 100),
+            f"line_items[{n}][price_data][recurring][interval]": "year" if billing_period == "annual" else "month",
+            f"line_items[{n}][price_data][product_data][name]": label,
+        })
     if user.email:
         params["customer_email"] = user.email
     return api("POST", "/checkout/sessions", params)["url"]
@@ -134,6 +147,8 @@ def activate(session):
         sub = sub or Subscription(organization=org, started_on=today)
         sub.plan, sub.billing_period, sub.status, sub.is_trial = plan, period, "active", False
         sub.current_period_start, sub.current_period_end = today, _day(stripe_sub["current_period_end"])
+        sub.einvoicing_addon = meta.get("einvoicing") == "1"
+        sub.einvoice_quota = EINVOICE_QUOTA[period] if sub.einvoicing_addon or plan.code == EINVOICING_PLAN else None
         sub.price = Decimal(session["amount_total"]) / 100
         sub.currency = session["currency"].upper()
         sub.payment_provider = "stripe"

@@ -13,11 +13,12 @@ def sync(organization_id):
     if sub is None and not org.self_registered:
         return  # no package: an unrestricted organization
     if sub is not None:
-        row = {"package": sub.plan.name, "billing_period": sub.billing_period, "status": access.effective_status(sub),
+        row = {"package": sub.plan.name + (" + E-Invoicing" if sub.einvoicing_addon else ""), "billing_period": sub.billing_period, "status": access.effective_status(sub),
                "valid_until": sub.current_period_end}
     else:
         plan = Plan.objects.filter(code=org.requested_plan).first()
-        row = {"package": plan.name if plan else org.requested_plan, "billing_period": org.requested_billing_period,
+        name = (plan.name if plan else org.requested_plan) + (" + E-Invoicing" if org.requested_einvoicing else "")
+        row = {"package": name, "billing_period": org.requested_billing_period,
                "status": "awaiting_payment", "valid_until": None}
     members = list(Membership.objects.filter(organization=org, is_active=True).select_related("user"))
     UserPackage.objects.filter(organization=org).exclude(user_id__in=[m.user_id for m in members]).delete()

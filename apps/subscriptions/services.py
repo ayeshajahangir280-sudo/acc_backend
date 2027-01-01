@@ -8,7 +8,7 @@ from django.utils import timezone
 from apps.core.errors import DomainError
 
 from . import access, limits
-from .models import Plan, Subscription, SubscriptionEvent
+from .models import EINVOICE_QUOTA, EINVOICING_PLAN, Plan, Subscription, SubscriptionEvent
 
 
 def add_period(start, period):
@@ -25,8 +25,11 @@ def add_period(start, period):
     return nxt - timedelta(days=1)
 
 
-def _price(plan, period):
-    return plan.annual_price if period == "annual" else plan.monthly_price
+def _price(plan, period, einvoicing=False):
+    price = plan.annual_price if period == "annual" else plan.monthly_price
+    if einvoicing and plan.code != EINVOICING_PLAN:
+        price += _price(Plan.objects.get(code=EINVOICING_PLAN), period)
+    return price
 
 
 def _event(sub, action, actor, from_plan=None, to_plan=None, note="", **detail):
@@ -53,15 +56,18 @@ def _period(value):
 
 
 @transaction.atomic
-def assign(org, actor, *, plan, billing_period="monthly", start=None, grace_days=7, notes="", trial_days=None, payment=None):
+def assign(org, actor, *, plan, billing_period="monthly", start=None, grace_days=7, notes="", trial_days=None, payment=None, einvoicing=False):
     """trial_days: an explicitly authorised trial (no payment, ends after that many days). payment: dict of a payment already received."""
     if Subscription.objects.filter(organization=org).exists():
         raise DomainError("This organization already has a subscription. Change its plan instead.", "already_subscribed")
     plan, billing_period = _plan(plan), _period(billing_period)
     start = start or timezone.localdate()
     end = start + timedelta(days=int(trial_days) - 1) if trial_days else add_period(start, billing_period)
+    addon = bool(einvoicing) and plan.code != EINVOICING_PLAN
+    quota = EINVOICE_QUOTA[billing_period] if addon or plan.code == EINVOICING_PLAN else None
     sub = Subscription.objects.create(organization=org, plan=plan, billing_period=billing_period, started_on=start, current_period_start=start,
-                                      current_period_end=end, grace_days=grace_days, price=_price(plan, billing_period),
+                                      einvoicing_addon=addon, einvoice_quota=quota,
+                                      current_period_end=end, grace_days=grace_days, price=_price(plan, billing_period, addon),
                                       currency=plan.currency, notes=notes[:300], is_trial=bool(trial_days))
     _event(sub, "trial_started" if trial_days else "assigned", actor, to_plan=plan, period=billing_period, price=sub.price, until=end)
     if payment is not None:
@@ -93,10 +99,11 @@ def _record_payment(sub, actor, payment):
 
 
 @transaction.atomic
-def change_plan(org, actor, *, plan, billing_period=None, note=""):
+def change_plan(org, actor, *, plan, billing_period=None, note="", einvoicing=None):
     sub = Subscription.objects.select_for_update().select_related("plan").get(organization=org)
     new, period = _plan(plan), _period(billing_period or sub.billing_period)
-    if new.pk == sub.plan_id and period == sub.billing_period:
+    addon = (sub.einvoicing_addon if einvoicing is None else bool(einvoicing)) and new.code != EINVOICING_PLAN
+    if new.pk == sub.plan_id and period == sub.billing_period and addon == sub.einvoicing_addon:
         raise DomainError("The organization is already on this plan and billing period.", "no_change")
     cap = limits.seat_cap(new)
     if cap is not None and limits.used_seats(org, include_pending=False) > cap:
@@ -104,7 +111,12 @@ def change_plan(org, actor, *, plan, billing_period=None, note=""):
                           "Deactivate users first.", "downgrade_blocked")
     old = sub.plan
     action = ("upgraded" if new.sort_order > old.sort_order else "downgraded" if new.sort_order < old.sort_order else "period_changed")
-    sub.plan, sub.billing_period, sub.price, sub.currency = new, period, _price(new, period), new.currency
+    if new.code != EINVOICING_PLAN and not addon:
+        sub.einvoice_quota = None
+    elif sub.einvoice_quota is not None or not (sub.einvoicing_addon or old.code == EINVOICING_PLAN):
+        sub.einvoice_quota = EINVOICE_QUOTA[period]
+    sub.plan, sub.billing_period, sub.einvoicing_addon = new, period, addon
+    sub.price, sub.currency = _price(new, period, addon), new.currency
     sub.save()  # the paid-for period is left alone: the new plan applies immediately and prices apply from the next renewal
     _event(sub, action, actor, from_plan=old, to_plan=new, note=note, period=period, price=sub.price)
     return sub
@@ -120,7 +132,7 @@ def renew(org, actor, *, note="", payment=None):
     today = timezone.localdate()
     start = sub.current_period_end + timedelta(days=1) if sub.current_period_end >= today else today
     sub.current_period_start, sub.current_period_end = start, add_period(start, sub.billing_period)
-    sub.price, sub.currency, sub.status = _price(sub.plan, sub.billing_period), sub.plan.currency, "active"
+    sub.price, sub.currency, sub.status = _price(sub.plan, sub.billing_period, sub.einvoicing_addon), sub.plan.currency, "active"
     if payment is not None:
         sub.is_trial = False  # a payment ends the trial
     sub.save()

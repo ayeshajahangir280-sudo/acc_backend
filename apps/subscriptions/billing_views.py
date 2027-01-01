@@ -37,7 +37,8 @@ class CheckoutView(APIView):
     def post(self, request):
         org = _owned(request.user, request.META.get("HTTP_X_ORGANIZATION_ID"))
         url = billing.checkout(org, request.user, plan=request.data.get("plan"),
-                               billing_period=request.data.get("billing_period", "monthly"), base_url=_app_url(request))
+                               billing_period=request.data.get("billing_period", "monthly"), base_url=_app_url(request),
+                               einvoicing=request.data.get("einvoicing") in (True, "true", "1", 1))
         return Response({"url": url})
 
 

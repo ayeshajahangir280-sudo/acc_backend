@@ -70,7 +70,7 @@ def _sub_data(sub, with_usage=True):
            "plan_name": sub.plan.name, "billing_period": sub.billing_period, "status": sub.status, "effective_status": access.effective_status(sub),
            "started_on": sub.started_on, "current_period_start": sub.current_period_start, "current_period_end": sub.current_period_end,
            "grace_days": sub.grace_days, "price": str(sub.price), "currency": sub.currency, "notes": sub.notes,
-           "payment_provider": sub.payment_provider, "is_trial": sub.is_trial}
+           "payment_provider": sub.payment_provider, "is_trial": sub.is_trial, "einvoicing_addon": sub.einvoicing_addon}
     if with_usage:
         out["usage"] = {"invoices_this_month": limits.invoices_this_month(sub.organization), "users": limits.used_seats(sub.organization, False)}
     return out
@@ -128,7 +128,7 @@ class SubscriptionAdminViewSet(viewsets.ViewSet):
     def assign(self, request, pk=None):
         d = request.data
         sub = services.assign(self._org(pk), request.user, plan=d.get("plan"), billing_period=d.get("billing_period", "monthly"),
-                              grace_days=int(d.get("grace_days", 7)), notes=str(d.get("notes", "")))
+                              grace_days=int(d.get("grace_days", 7)), notes=str(d.get("notes", "")), einvoicing=bool(d.get("einvoicing")))
         audit.log(request, "subscription_assigned", target_type="organization", target_id=sub.organization_id, target_label=sub.organization.name,
                   plan=sub.plan.name, period=sub.billing_period)
         return Response(_sub_data(sub), status=201)
@@ -136,7 +136,8 @@ class SubscriptionAdminViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["post"], url_path="change-plan")
     def change_plan(self, request, pk=None):
         d = request.data
-        sub = services.change_plan(self._org(pk), request.user, plan=d.get("plan"), billing_period=d.get("billing_period"), note=str(d.get("note", "")))
+        sub = services.change_plan(self._org(pk), request.user, plan=d.get("plan"), billing_period=d.get("billing_period"), note=str(d.get("note", "")),
+                                   einvoicing=bool(d["einvoicing"]) if "einvoicing" in d else None)
         audit.log(request, "subscription_plan_changed", target_type="organization", target_id=sub.organization_id, target_label=sub.organization.name,
                   plan=sub.plan.name, period=sub.billing_period)
         return Response(_sub_data(sub))
@@ -193,7 +194,8 @@ class MySubscriptionView(APIView):
             return Response({"subscribed": False, "message": "No plan is applied to this organization: all features are available."})
         data = _sub_data(sub)
         plan = sub.plan
-        data.update({"subscribed": True, "features": [{"key": f, "label": FEATURES.get(f, f)} for f in plan.features],
+        have = access.features_of(sub)
+        data.update({"subscribed": True, "features": [{"key": f, "label": label} for f, label in FEATURES.items() if f in have],
                      "limits": {"invoices_per_month": plan.max_invoices_per_month, "users": limits.seat_cap(plan)},
                      "payments": [{"amount": str(p.amount), "currency": p.currency, "paid_on": p.paid_on, "reference": p.reference, "valid_until": p.period_end}
                                   for p in sub.payments.all()[:10]],

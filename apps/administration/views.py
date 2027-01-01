@@ -57,10 +57,21 @@ def org_row(o):
     sub = Subscription.objects.select_related("plan").filter(organization=o).first()
     pay = SubscriptionPayment.objects.filter(organization=o).first()
     req = Plan.objects.filter(code=o.requested_plan).first() if o.requested_plan else None
-    return {"id": o.id, "name": o.name, "legal_name": o.legal_name, "base_currency": o.base_currency, "is_active": o.is_active,
+    extra = Plan.objects.filter(code="einvoicing").first() if o.requested_einvoicing else None
+    annual = o.requested_billing_period == "annual"
+    req_price = sum((p.annual_price if annual else p.monthly_price) for p in (req, extra) if p) if req else None
+    from apps.einvoicing.models import EInvoiceSettings
+    from apps.einvoicing.services import PROFILE_FIELDS
+
+    cfg = EInvoiceSettings.objects.filter(organization=o).first()
+    return {"owner_name": owner.get_full_name() if owner else "",
+            "tax_profile": {f: getattr(cfg, f) if cfg else "" for f in PROFILE_FIELDS},
+            "einvoicing_status": cfg.integration_status if cfg else "",
+            "id": o.id, "name": o.name, "legal_name": o.legal_name, "base_currency": o.base_currency, "is_active": o.is_active,
             "approval_status": o.approval_status, "approval_note": o.approval_note, "decided_at": o.approval_decided_at, "created_at": o.created_at,
-            "requested_plan": o.requested_plan, "requested_plan_name": req.name if req else "",
-            "requested_plan_price": str(req.annual_price if o.requested_billing_period == "annual" else req.monthly_price) if req else "",
+            "requested_plan": o.requested_plan, "requested_plan_name": (req.name + (" + E-Invoicing" if extra else "")) if req else "",
+            "requested_einvoicing": o.requested_einvoicing,
+            "requested_plan_price": str(req_price) if req else "",
             "requested_plan_confirmed": bool(req and req.pricing_status == "confirmed"),
             "requested_billing_period": o.requested_billing_period, "self_registered": o.self_registered,
             "subscription": ({"plan": sub.plan.name, "status": sub_access.effective_status(sub), "is_trial": sub.is_trial,
@@ -123,6 +134,19 @@ class OrganizationAdminViewSet(viewsets.ViewSet):
         org = services.reject_organization(_org(pk), request.user, request.data.get("reason", ""))
         audit.log(request, "organization_rejected", target_type="organization", target_id=org.id, target_label=org.name, reason=org.approval_note)
         return Response(org_row(_fresh(org)))
+
+    @action(detail=True, methods=["get", "post"], url_path=r"einvoicing(?:/(?P<op>save|stage|run-tests|activate|deactivate))?")
+    def einvoicing(self, request, pk=None, op=None):
+        """E-invoicing registration is carried out by the platform team, from the details the business gave when it signed up."""
+        from apps.einvoicing.views import settings_action, settings_state
+
+        org = _org(pk)
+        if (request.method == "POST") != bool(op):
+            raise DomainError("Unknown e-invoicing action.", "invalid_action")
+        if op:
+            settings_action(org, request.user, op, request.data)
+            audit.log(request, "einvoicing_" + op.replace("-", "_"), target_type="organization", target_id=org.id, target_label=org.name)
+        return Response(settings_state(org))
 
     @action(detail=True, methods=["get", "post"])
     def members(self, request, pk=None):

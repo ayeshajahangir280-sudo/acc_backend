@@ -77,7 +77,7 @@ def setup_link(request, user, org_name=""):
     sent = False
     if url and mail.is_configured():
         try:
-            EmailMessage(subject="Set your Accounting Pro password",
+            EmailMessage(subject="Set your Hisaab password",
                          body=(f"An administrator created an account for you{f' for {org_name}' if org_name else ''}.\n\nYour username: {user.get_username()}\n"
                                f"Open this link to choose your password (it works once and expires):\n{url}\n\nIf you did not expect this, ignore this email."),
                          from_email=settings.DEFAULT_FROM_EMAIL or None, to=[user.email]).send()
@@ -96,7 +96,8 @@ def _assign_plan(org, actor, plan, billing_period="monthly"):
 
 # ---- registration -----------------------------------------------------------------------------------------------------------------
 @transaction.atomic
-def register(*, full_name, username, email, password, organization_name, plan="", billing_period="monthly"):
+def register(*, full_name, username, email, password, organization_name, plan="", billing_period="monthly", einvoicing=False,
+             tax_profile=None):
     """Public sign-up. The account can sign in at once; a self-registered organization opens when its package is paid."""
     from apps.organizations.services import create_organization
     from apps.subscriptions.models import Plan
@@ -111,9 +112,15 @@ def register(*, full_name, username, email, password, organization_name, plan=""
         raise DomainError("Unknown plan.", "plan_not_found")
     if billing_period not in ("monthly", "annual"):
         raise DomainError("Billing period must be monthly or annual.", "invalid_period")
+    # Collected from every business, whichever package it picks, so e-invoicing can be registered for it later without asking again.
+    from apps.einvoicing import services as einvoicing_services
+
     user = _new_user(username=username, email=email, password=password, full_name=full_name)
+    profile = einvoicing_services.clean_profile(tax_profile or {})  # a refusal here rolls the new account back
     org = create_organization(user, name=name, base_currency="AED")
-    Organization.objects.filter(pk=org.pk).update(requested_plan=plan, requested_billing_period=billing_period, self_registered=True)
+    Organization.objects.filter(pk=org.pk).update(requested_plan=plan, requested_billing_period=billing_period, self_registered=True,
+                                                  requested_einvoicing=bool(einvoicing) and plan != "einvoicing", legal_name=profile["legal_name"])
+    einvoicing_services.store_profile(org, user, profile)
     from apps.subscriptions.packages import sync
 
     sync(org.pk)
@@ -171,6 +178,7 @@ def approve_organization(org, actor, *, plan="", billing_period="", note="", pay
         from apps.subscriptions import services as subs
 
         subs.assign(org, actor, plan=plan, billing_period=billing_period, trial_days=trial_days or None, payment=payment,
+                    einvoicing=org.requested_einvoicing,
                     notes=(f"Trial authorised: {_clean(note, 250)}" if trial_days else ""))
     return org
 

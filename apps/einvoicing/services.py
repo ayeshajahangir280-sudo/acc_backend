@@ -9,6 +9,7 @@ from django.utils import timezone
 from apps.core import audit
 from apps.core.errors import DomainError
 from apps.organizations.access import scope_queryset  # noqa: F401  (used by views)
+from apps.subscriptions import access
 
 from . import crypto, providers, xmlbuild
 from .models import EInvoice, EInvoiceEvent, EInvoiceSettings, OnboardingStage
@@ -40,6 +41,31 @@ def _event(inv, leg, status, message="", actor=None, **detail):
 
 
 # --- settings and onboarding ----------------------------------------------------------------------------------------
+PROFILE_LABELS = {"legal_name": "legal business name", "legal_entity_type": "legal entity type", "trade_licence_no": "trade licence number",
+                  "licence_authority": "licensing authority", "trn": "TRN / TIN", "address_line": "registered address", "city": "city",
+                  "emirate": "emirate"}
+
+
+def clean_profile(data):
+    """The company details needed to register a business for e-invoicing. All are required."""
+    out = {f: str(data.get(f) or "").strip()[: EInvoiceSettings._meta.get_field(f).max_length] for f in PROFILE_FIELDS}
+    out["trn"] = re.sub(r"\s+", "", str(data.get("trn") or ""))
+    missing = [PROFILE_LABELS[f] for f in PROFILE_FIELDS if not out[f]]
+    if missing:
+        raise DomainError("Enter your " + ", ".join(missing) + ".", "profile_incomplete")
+    if not re.fullmatch(r"\d{10,15}", out["trn"]):
+        raise DomainError("The TRN/TIN must be 10 to 15 digits.", "invalid_trn")
+    if EInvoiceSettings.objects.filter(trn=out["trn"]).exists():
+        raise DomainError("This TRN / TIN is already registered.", "identifier_in_use")
+    return out
+
+
+def store_profile(org, user, profile):
+    """Save the details given at registration and record the tax-profile stage as done."""
+    save_settings(org, user, profile)
+    _mark(org, user, 2, "Given at registration")
+
+
 @transaction.atomic
 def save_settings(org, user, data, credentials=None):
     cfg = EInvoiceSettings.objects.select_for_update().get(pk=get_settings(org).pk)
@@ -167,20 +193,31 @@ def deactivate(org, user):
 def _require_active(org):
     cfg = get_settings(org)
     if cfg.integration_status != "active":
-        raise DomainError("E-invoicing is not active for this organization. Finish onboarding first.", "einvoicing_not_active")
+        raise DomainError("E-invoicing is not active for your business yet. It becomes available once your registration is complete.",
+                          "einvoicing_not_active")
     return cfg
+
+
+def _require_quota(org):
+    """The e-invoicing package includes a number of documents (sent or received) per billing period."""
+    sub = access.current(org)
+    if sub is None or sub.einvoice_quota is None:
+        return
+    used = EInvoice.objects.filter(organization=org, created_at__date__gte=sub.current_period_start).count()
+    if used >= sub.einvoice_quota:
+        raise DomainError(f"You have used all {sub.einvoice_quota} e-invoice documents in this billing period.", "einvoice_quota_reached")
 
 
 def queue_sales_document(org, user, doc):
     """Create the e-invoice for a POSTED sales invoice / return. Never creates a second one for the same document."""
     from apps.sales.models import SalesInvoice
-    from apps.subscriptions import access
 
     # Creating a NEW e-invoice is a write: an expired / suspended / cancelled subscription (or a plan without e-invoicing) refuses it.
     # Already-queued and already-sent e-invoices are different: transmit / refresh / process_due never look at the subscription,
     # so documents that were issued while the plan was valid still reach the ASP and still get their delivery / FTA status.
     access.assert_can_write(org, "einvoicing")
     cfg = _require_active(org)
+    _require_quota(org)
     if doc.organization_id != org.id or doc.status != "posted":
         raise DomainError("Only a posted sales invoice or credit note can be sent.", "not_posted")
     existing = EInvoice.objects.filter(organization=org, source_type="sales_invoice", source_id=doc.pk).first()

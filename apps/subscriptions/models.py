@@ -23,6 +23,12 @@ FEATURES = {
 }
 
 
+# The package that sells e-invoicing only. Its price is also what the e-invoicing add-on costs on top of any other plan.
+EINVOICING_PLAN = "einvoicing"
+# E-invoices (sent or received) included per billing period when e-invoicing is bought.
+EINVOICE_QUOTA = {"monthly": 15, "annual": 1000}
+
+
 class Plan(TimeStamped):
     class Pricing(models.TextChoices):
         PROPOSED = "proposed", "Proposed (illustrative)"
@@ -70,6 +76,8 @@ class Subscription(OrgOwned):
     price = models.DecimalField(max_digits=10, decimal_places=2)  # snapshot at assignment / renewal: later plan price changes do not reprice it
     currency = models.CharField(max_length=3, default="AED")
     notes = models.CharField(max_length=300, blank=True)
+    einvoicing_addon = models.BooleanField(default=False)  # e-invoicing bought on top of the plan
+    einvoice_quota = models.PositiveIntegerField(null=True, blank=True)  # documents per billing period; null = no limit
     is_trial = models.BooleanField(default=False)  # an administrator-authorised trial: no payment yet; a recorded payment ends the trial status
     # Payment readiness only. Nothing in the software charges anyone; these are filled by a future payment integration.
     payment_provider = models.CharField(max_length=30, blank=True)

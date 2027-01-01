@@ -14,7 +14,9 @@ from .base import AccountingTestCase
 
 User = get_user_model()
 API = "/api/v1"
-REG = {"plan": "starter", "billing_period": "monthly", "full_name": "New Baker", "username": "newbaker", "email": "nb@example.com", "password": "very-secret-123", "organization_name": "New Bakery LLC"}
+REG = {"plan": "starter", "billing_period": "monthly", "full_name": "New Baker", "username": "newbaker", "email": "nb@example.com", "password": "very-secret-123", "organization_name": "New Bakery LLC",
+       "legal_name": "New Bakery LLC", "legal_entity_type": "LLC", "trade_licence_no": "TL-1001", "licence_authority": "Dubai DED",
+       "trn": "100000000000001", "address_line": "Al Quoz 3", "city": "Dubai", "emirate": "Dubai"}
 
 
 @override_settings(SELF_SERVICE_ACCESS=False)
@@ -257,7 +259,7 @@ class PaymentAndPlanTests(Base):
         s, b, p = (set(Plan.objects.get(code=c).features) for c in ("starter", "business", "premium"))
         self.assertTrue(s < b < p)
         self.assertEqual(sorted(x.code for x in Plan.objects.all() if "multiple_users" in x.features), ["premium"])
-        self.assertEqual([(x.name, str(x.monthly_price)) for x in Plan.objects.all()], [("Starter", "29.00"), ("Business", "59.00"), ("Premium", "99.00")])
+        self.assertEqual([(x.name, str(x.monthly_price)) for x in Plan.objects.all()], [("Starter", "29.00"), ("Business", "59.00"), ("Premium", "99.00"), ("E-Invoicing", "89.00")])
 
 
 class RegistrationPlanTests(Base):
@@ -266,7 +268,7 @@ class RegistrationPlanTests(Base):
         self.assertEqual(r.status_code, 200)
         rows = {p["code"]: p for p in r.data}
         self.assertEqual([(p["name"], p["monthly_price"], p["annual_price"]) for p in r.data],
-                         [("Starter", "29.00", "290.00"), ("Business", "59.00", "590.00"), ("Premium", "99.00", "990.00")])
+                         [("Starter", "29.00", "290.00"), ("Business", "59.00", "590.00"), ("Premium", "99.00", "990.00"), ("E-Invoicing", "89.00", "890.00")])
         labels = {c: {f["label"] for f in p["features"]} for c, p in rows.items()}
         self.assertTrue(labels["starter"] < labels["business"] < labels["premium"])
         self.assertIn("Multiple users", labels["premium"] - labels["business"])

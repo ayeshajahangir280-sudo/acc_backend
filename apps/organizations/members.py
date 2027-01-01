@@ -369,7 +369,7 @@ def send_invite_email(org, inv, url):
 
     if not url or not mail.is_configured():
         return False
-    body = (f"You have been invited to join {org.name} on Accounting Pro as {inv.get_role_display()}.\n\n"
+    body = (f"You have been invited to join {org.name} on Hisaab as {inv.get_role_display()}.\n\n"
             f"Open this link to accept (valid for {INVITE_DAYS} days):\n{url}\n\nIf you did not expect this, ignore this email.")
     try:
         EmailMessage(subject=f"Invitation to {org.name}", body=body, from_email=settings.DEFAULT_FROM_EMAIL or None, to=[inv.email]).send()

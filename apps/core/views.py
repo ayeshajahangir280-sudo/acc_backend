@@ -90,7 +90,8 @@ class RegisterView(APIView):
         d = request.data
         user, org = services.register(full_name=d.get("full_name", ""), username=d.get("username", ""), email=d.get("email", ""),
                                       password=d.get("password", ""), organization_name=d.get("organization_name", ""), plan=d.get("plan", ""),
-                                      billing_period=d.get("billing_period", "monthly"))
+                                      billing_period=d.get("billing_period", "monthly"),
+                                      einvoicing=d.get("einvoicing") in (True, "true", "1", 1), tax_profile=d)
         token, _ = Token.objects.get_or_create(user=user)
         return Response({"detail": "Registration complete.", "code": "registered", "token": token.key, "organization": org.pk}, status=201)
 

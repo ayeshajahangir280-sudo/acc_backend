@@ -26,6 +26,11 @@ def current(org):
     return Subscription.objects.select_related("plan").filter(organization=org).first()
 
 
+def features_of(sub):
+    """What the organization has: its plan's features, plus the e-invoicing add-on when it was bought."""
+    return set(sub.plan.features or []) | ({"einvoicing"} if sub.einvoicing_addon else set())
+
+
 def effective_status(sub, today=None):
     """Computed from the dates, so enforcement never depends on a scheduler having run."""
     today = today or timezone.localdate()
@@ -66,7 +71,7 @@ def hidden(org):
     sub = current(org)
     if sub is None:
         return []
-    have = set(sub.plan.features or [])
+    have = features_of(sub)
     out = [m for m, f in MODULE_FEATURE.items() if f not in have]
     out += [f"report:{REPORT_SLUG[v]}" for v, f in REPORT_FEATURE.items() if f not in have]
     if not have & set(REPORT_FEATURE.values()):
@@ -101,7 +106,7 @@ def check(request, view, need):
         wanted = {feature_for(m, name) for m in modules}
     if None in wanted:
         return
-    have = set(sub.plan.features or [])
+    have = features_of(sub)
     if not (wanted & have):
         from .models import FEATURES
 
@@ -119,7 +124,7 @@ def assert_can_write(org, feature=None):
     state = effective_status(sub)
     if state not in ("active", "grace"):
         raise Forbidden(f"This organization's subscription is {state}. Data is read-only until it is renewed.", "subscription_inactive")
-    if feature and feature not in (sub.plan.features or []):
+    if feature and feature not in features_of(sub):
         from .models import FEATURES
 
         raise Forbidden(f"Your {sub.plan.name} plan does not include {FEATURES.get(feature, feature)}.", "plan_feature_required")

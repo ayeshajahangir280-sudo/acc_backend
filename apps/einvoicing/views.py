@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.http import HttpResponse
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
@@ -47,6 +48,27 @@ class EventSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+def settings_state(org):
+    cfg = services.get_settings(org)
+    return {"settings": SettingsSerializer(cfg).data,
+            "stages": [{"stage": s.stage, "title": services.STAGES[s.stage], "status": s.status, "note": s.note,
+                        "completed_at": s.completed_at, "completed_by": s.completed_by.username if s.completed_by else None}
+                       for s in services.stages(org)],
+            "providers": providers.available(), "production_enabled": bool(getattr(settings, "EINVOICE_PRODUCTION_ENABLED", False)),
+            "spec": {"verified": xmlbuild.SPEC_VERIFIED, "customization_id": xmlbuild.CUSTOMIZATION_ID, "profile_id": xmlbuild.PROFILE_ID}}
+
+
+def settings_action(org, user, op, data):
+    """One onboarding action, shared by the organization's own endpoint and the platform administrator's."""
+    if op == "save":
+        creds = data.get("credentials") if isinstance(data.get("credentials"), dict) else None
+        services.save_settings(org, user, {k: data[k] for k in SETTINGS_FIELDS if k in data}, creds)
+    elif op == "stage":
+        services.complete_stage(org, user, data.get("stage"), str(data.get("note", "")))
+    else:
+        {"run-tests": services.run_tests, "activate": services.activate, "deactivate": services.deactivate}[op](org, user)
+
+
 class EInvoiceSettingsViewSet(OrgScopedMixin, viewsets.GenericViewSet):
     """Per-organization e-invoicing settings, tax profile and the seven onboarding stages."""
 
@@ -54,42 +76,34 @@ class EInvoiceSettingsViewSet(OrgScopedMixin, viewsets.GenericViewSet):
     http_method_names = ["get", "post", "head", "options"]
 
     def _state(self, request):
-        cfg = services.get_settings(request.organization)
-        return {"settings": SettingsSerializer(cfg).data,
-                "stages": [{"stage": s.stage, "title": services.STAGES[s.stage], "status": s.status, "note": s.note,
-                            "completed_at": s.completed_at, "completed_by": s.completed_by.username if s.completed_by else None}
-                           for s in services.stages(request.organization)],
-                "providers": providers.available(), "production_enabled": bool(getattr(__import__("django.conf").conf.settings, "EINVOICE_PRODUCTION_ENABLED", False)),
-                "spec": {"verified": xmlbuild.SPEC_VERIFIED, "customization_id": xmlbuild.CUSTOMIZATION_ID, "profile_id": xmlbuild.PROFILE_ID}}
+        return settings_state(request.organization)
 
     def list(self, request):
         return Response(self._state(request))
 
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], url_path="save")
     def save(self, request):
-        data = {k: request.data[k] for k in SETTINGS_FIELDS if k in request.data}
-        creds = request.data.get("credentials") if isinstance(request.data.get("credentials"), dict) else None
-        services.save_settings(request.organization, request.user, data, creds)
+        settings_action(request.organization, request.user, "save", request.data)
         return Response(self._state(request))
 
     @action(detail=False, methods=["post"], url_path="stage")
     def stage(self, request):
-        services.complete_stage(request.organization, request.user, request.data.get("stage"), str(request.data.get("note", "")))
+        settings_action(request.organization, request.user, "stage", request.data)
         return Response(self._state(request))
 
     @action(detail=False, methods=["post"], url_path="run-tests")
     def run_tests(self, request):
-        services.run_tests(request.organization, request.user)
+        settings_action(request.organization, request.user, "run-tests", request.data)
         return Response(self._state(request))
 
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], url_path="activate")
     def activate(self, request):
-        services.activate(request.organization, request.user)
+        settings_action(request.organization, request.user, "activate", request.data)
         return Response(self._state(request))
 
-    @action(detail=False, methods=["post"])
+    @action(detail=False, methods=["post"], url_path="deactivate")
     def deactivate(self, request):
-        services.deactivate(request.organization, request.user)
+        settings_action(request.organization, request.user, "deactivate", request.data)
         return Response(self._state(request))
 
 

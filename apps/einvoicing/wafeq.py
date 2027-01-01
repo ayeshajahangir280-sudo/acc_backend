@@ -134,28 +134,28 @@ def _errors(data):
 
 
 class WafeqAdapter(providers.AspAdapter):
-    code, label = "wafeq", "Wafeq e-invoicing ASP (UAE)"
+    code, label = "wafeq", "E-invoicing network (UAE)"
 
     # --- plumbing -----------------------------------------------------------------------------------------------
     def _headers(self, cfg, credentials):
         key = (credentials.get("api_key") or "").strip()
         if not key.startswith(KEY_PREFIX.get(cfg.environment, "?")):
-            raise DomainError(f"The {cfg.get_environment_display()} environment needs a Wafeq key starting with "
+            raise DomainError(f"The {cfg.get_environment_display()} environment needs an API key starting with "
                               f"{KEY_PREFIX.get(cfg.environment)}.", "wrong_key_mode")
         if (cfg.api_base_url or "").rstrip("/") != BASE_URL:
-            raise DomainError(f"The API address for Wafeq must be {BASE_URL}.", "wrong_api_address")
+            raise DomainError(f"The API address must be {BASE_URL}.", "wrong_api_address")
         return {"Authorization": f"Api-Key {key}", "Accept": "application/json", "User-Agent": "accounting-software/1.0"}
 
     def _taxpayer_headers(self, cfg, credentials):
         headers = self._headers(cfg, credentials)
         status, grants = _http("GET", BASE_URL + "/grants", headers)
         if status != 200 or not isinstance(grants, list):
-            raise DomainError(f"Wafeq refused the API key (HTTP {status}). {_errors(grants)}", "wafeq_auth" if status in (401, 403) else "wafeq_unavailable")
+            raise DomainError(f"The e-invoicing service refused the API key (HTTP {status}). {_errors(grants)}", "wafeq_auth" if status in (401, 403) else "wafeq_unavailable")
         tin = re.sub(r"\D", "", cfg.peppol_participant_id or "")[-10:]
         match = [g for g in grants if not g.get("revoked_at") and str(g.get("tin")) == tin and "invoices:write" in (g.get("scopes") or [])]
         if not match:
-            raise DomainError(f"No connected Wafeq taxpayer has TIN {tin or '(empty)'} with permission to send invoices. Connect the "
-                              "business in the Wafeq portal, then enter its 10-digit TIN as the Peppol participant ID.", "no_taxpayer")
+            raise DomainError(f"No connected taxpayer has TIN {tin or '(empty)'} with permission to send invoices. Connect the "
+                              "business with the e-invoicing service, then enter its 10-digit TIN as the Peppol participant ID.", "no_taxpayer")
         return {**headers, "x-ae-taxpayer-id": match[0]["taxpayer_id"], "x-ae-grant-id": match[0]["grant_id"]}
 
     # --- adapter interface --------------------------------------------------------------------------------------
@@ -164,7 +164,7 @@ class WafeqAdapter(providers.AspAdapter):
             self._taxpayer_headers(cfg, credentials)
         except DomainError as exc:
             return providers.Result(False, exc.message, exc.code)
-        return providers.Result(True, "Connected to Wafeq and found this company's taxpayer.")
+        return providers.Result(True, "Connected to the e-invoicing service and found this company's taxpayer.")
 
     def test_exchange(self, cfg, credentials):
         """Validate only: Wafeq runs every check but keeps, delivers and reports nothing. Safe in both modes."""
@@ -213,9 +213,9 @@ class WafeqAdapter(providers.AspAdapter):
         state, document_id = str(data.get("status") or ""), str(data.get("document_id") or "")
         if status in (200, 202) and document_id:
             delivery = {"delivered": "ok", "failed": "failed"}.get(state, "")
-            return providers.Result(True, f"Accepted by Wafeq ({state}).", external_id=document_id, delivery_status=delivery,
-                                    detail={"wafeq_status": state})
-        message = _errors(data) or f"Wafeq answered HTTP {status}."
+            return providers.Result(True, f"Accepted for delivery ({state}).", external_id=document_id, delivery_status=delivery,
+                                    detail={"service_status": state})
+        message = _errors(data) or f"The e-invoicing service answered HTTP {status}."
         if status in RETRY_HTTP or (status == 409 and "idempotency_in_progress" in json.dumps(data)):
             return providers.Result(False, message, f"http_{status}", retryable=True)
         if status in (200, 422):  # refused: nothing was kept, so it can be corrected and retried
@@ -231,11 +231,11 @@ class WafeqAdapter(providers.AspAdapter):
     @staticmethod
     def read_status(status, data):
         if status != 200 or not isinstance(data, dict):
-            return providers.Result(False, _errors(data) or f"Wafeq answered HTTP {status}.", f"http_{status}", retryable=True)
+            return providers.Result(False, _errors(data) or f"The e-invoicing service answered HTTP {status}.", f"http_{status}", retryable=True)
         d, t = str(data.get("delivery_status") or ""), str(data.get("tdd_status") or "")
         delivery = {"forwarded": "ok", "delivered_confirmed": "ok", "rejected": "rejected", "failed": "failed",
                     "attention_required": "failed"}.get(d, "")
-        message = f"Wafeq: delivery {d or 'unknown'}, FTA report {t or 'unknown'}."
+        message = f"Delivery {d or 'unknown'}, FTA report {t or 'unknown'}."
         if delivery == "rejected" or t in ("rejected", "withdrawn", "not_reported"):
             return providers.Result(False, f"{message} {data.get('delivery_reason_text') or ''}".strip(), t or d, delivery_status=delivery,
                                     fta_status="rejected" if t in ("rejected", "withdrawn", "not_reported") else "")

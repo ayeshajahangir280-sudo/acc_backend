@@ -118,8 +118,7 @@ class RestrictionTests(Base):
         self.assign(plan="starter")
         self.assertEqual(self.sale().status_code, 201)
         self.assertEqual(self.client.get(f"{API}/parties/").status_code, 200)
-        self.assertEqual(self.client.get(f"{API}/einvoices/").status_code, 200)
-        for url in ("/purchases/invoices/", "/inventory/movements/", "/reports/vat-summary/"):
+        for url in ("/einvoices/", "/purchases/invoices/", "/inventory/movements/", "/reports/vat-summary/"):
             r = self.client.get(API + url)
             self.assertEqual((r.status_code, r.data.get("code")), (403, "plan_feature_required"), (url, r.content))
         self.c_root.post(f"{ADMIN}{self.bakery.id}/change-plan/", {"plan": "business"}, format="json")

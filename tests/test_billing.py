@@ -84,15 +84,15 @@ class BillingTests(Base):
             r = self.confirm(sid)
             self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual((Subscription.objects.count(), SubscriptionPayment.objects.count()), (1, 1))
-        for ok in ("sales/invoices/", "parties/", "einvoices/"):
+        for ok in ("sales/invoices/", "parties/"):
             self.assertEqual(self.status_of(ok), 200, ok)
-        for blocked in ("purchases/invoices/", "expenses/", "reports/profit-loss/", "reports/vat-summary/", "reports/aging/",
+        for blocked in ("einvoices/", "purchases/invoices/", "expenses/", "reports/profit-loss/", "reports/vat-summary/", "reports/aging/",
                         "reports/sales-summary/", "inventory/stock/", "vouchers/?type=journal", "recurring/?side=purchases"):
             self.assertEqual(self.status_of(blocked), 403, blocked)
         hidden = self.c.get(f"{API}/organizations/").data["results"][0]["plan_hidden"]
-        for key in ("purchase_invoices", "inventory", "reports", "ledger", "users", "report:profit-loss"):
+        for key in ("einvoicing", "purchase_invoices", "inventory", "reports", "ledger", "users", "report:profit-loss"):
             self.assertIn(key, hidden)
-        for key in ("sales_invoices", "contacts", "einvoicing", "settings"):
+        for key in ("sales_invoices", "contacts", "settings"):
             self.assertNotIn(key, hidden)
         row = UserPackage.objects.get(username="newbaker")
         self.assertEqual((row.package, row.status, row.email), ("Starter", "active", "nb@example.com"))
